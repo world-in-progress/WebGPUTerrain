@@ -14,7 +14,7 @@ export class Tile {
     width: number
     height: number
     overscaledTileID: OverscaledTileID
-    gpuTexture: WebGLTexture | null
+    gpuTexture: GPUTexture | null
     parentTile: Tile | null = null
     u_topLeft: [number, number]
     u_scale: number
@@ -22,6 +22,8 @@ export class Tile {
     _cancel: Cancelable | null = null
     _actor: Actor | null = null
     gl: WebGL2RenderingContext | null = null
+    gpuDevice: GPUDevice | null = null
+    bitmap: ImageBitmap | null = null
 
     constructor(overscaledTileID: OverscaledTileID) {
         this.overscaledTileID = overscaledTileID
@@ -32,12 +34,14 @@ export class Tile {
         this.gpuTexture = null
         this.status = 'ready'
         this.gl = ezStore.get<WebGL2RenderingContext>('gl')
+        this.gpuDevice = ezStore.get<GPUDevice>('gpuDevice')
     }
 
-    injectParentTile(parentGPUTexture: WebGLTexture, tl: [number, number], scale: number) {
+    injectParentTile(parentGPUTexture: GPUTexture, parentBitmap: ImageBitmap, tl: [number, number], scale: number) {
         // injectParentTile(parent: Tile, tl: [number, number], scale: number) {
         // if (parent.status === 'loaded') {
         this.gpuTexture = parentGPUTexture
+        this.bitmap = parentBitmap
         this.u_topLeft = tl
         this.u_scale = scale
         // }
@@ -72,7 +76,9 @@ export class Tile {
 
         this.status = 'loading'
         if (!this.gl) console.warn('tile gl is null')
+        if (!this.gpuDevice) console.warn('tile WebGPU device is null')
         let gl = this.gl!
+        let device = this.gpuDevice!
         const url = this.overscaledTileID.canonical.url(tileUrl)
         this.cancel = this.actor.send(
             'loadTile',
@@ -83,32 +89,57 @@ export class Tile {
             },
             (err, bitmap: ImageBitmap) => {
                 if (err) {
-                    console.error(err)
-                    this.gpuTexture = createTexture2D(
-                        gl,
-                        this.width,
-                        this.height,
-                        gl.RGBA8,
-                        gl.RGBA,
-                        gl.UNSIGNED_BYTE,
-                        undefined,
-                    )
+                    // console.warn(err)
+                    // this.gpuTexture = createTexture2D(
+                    //     gl,
+                    //     this.width,
+                    //     this.height,
+                    //     gl.RGBA8,
+                    //     gl.RGBA,
+                    //     gl.UNSIGNED_BYTE,
+                    //     undefined,
+                    // )
+                    // this.gpuTexture = device.createTexture({
+                    //     label: url,
+                    //     format: 'rgba32float',
+                    //     size: [0, 0],
+                    //     usage: GPUTextureUsage.TEXTURE_BINDING |
+                    //         GPUTextureUsage.COPY_DST |
+                    //         GPUTextureUsage.RENDER_ATTACHMENT,
+                    // });
+                    this.gpuTexture = null
                     this.status = 'error'
                     return
                 }
 
+                this.bitmap = bitmap
                 this.width = bitmap.width
                 this.height = bitmap.height
-                this.gpuTexture = createTexture2D(
-                    gl,
-                    this.width,
-                    this.height,
-                    gl.RGBA8,
-                    gl.RGBA,
-                    gl.UNSIGNED_BYTE,
-                    bitmap,
-                    gl.LINEAR,
-                )
+                // this.gpuTexture = createTexture2D(
+                //     gl,
+                //     this.width,
+                //     this.height,
+                //     gl.RGBA8,
+                //     gl.RGBA,
+                //     gl.UNSIGNED_BYTE,
+                //     bitmap,
+                //     gl.LINEAR,
+                // )
+                this.gpuTexture = device.createTexture({
+                    label: url,
+                    format: 'rgba8unorm',
+                    size: [bitmap.width, bitmap.height],
+                    usage: GPUTextureUsage.TEXTURE_BINDING |
+                        GPUTextureUsage.COPY_DST |
+                        GPUTextureUsage.RENDER_ATTACHMENT,
+                });
+
+                device.queue.copyExternalImageToTexture(
+                    { source: bitmap, flipY: false },
+                    { texture: this.gpuTexture },
+                    { width: bitmap.width, height: bitmap.height },
+                );
+
                 this.u_topLeft = [0.0, 0.0]
                 this.u_scale = 1.0
                 this.status = 'loaded'
@@ -122,7 +153,8 @@ export class Tile {
         if (this.status === 'loading') {
             this.cancel.cancel()
         } else if (this.status === 'loaded') {
-            this.gl!.deleteTexture(this.gpuTexture)
+            // this.gl!.deleteTexture(this.gpuTexture)
+            this.gpuTexture?.destroy()
         }
         this.status = 'aborted'
 

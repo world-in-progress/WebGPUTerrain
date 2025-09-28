@@ -87,7 +87,7 @@ export default class TileSource {
 
         const closestTileInfo = this.findClosestAvailableTile(tile)
         if (closestTileInfo.tile) {
-            data_tile.injectParentTile(closestTileInfo.tile.gpuTexture!, closestTileInfo.tl, closestTileInfo.scale)
+            data_tile.injectParentTile(closestTileInfo.tile.gpuTexture!, closestTileInfo.tile.bitmap! , closestTileInfo.tl, closestTileInfo.scale)
         } else {
             // console.log('😢, 燃尽了... 没找到爹地,闪烁一下吧！')
         }

@@ -17,8 +17,9 @@
   "dependencies": {
     "@types/mapbox": "^1.6.45",
     "@types/mapbox-gl": "^3.4.1",
+    "@webgpu/types": "^0.1.65",
     "gl-matrix": "^3.4.3",
     "mapbox": "^1.0.0-beta10",
-    "mapbox-gl": "^3.11.0"
+    "mapbox-gl": "^3.15.0"
   }
 }

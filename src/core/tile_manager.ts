@@ -38,10 +38,21 @@ export default class TileManager implements CustomLayerInterface {
         }
     }
 
-    onAdd(_: Map, __: WebGL2RenderingContext) {
+    async onAdd(_: Map, __: WebGL2RenderingContext) {
         console.log('TileManager added !', this._map)
         ezstore.set('map', this._map)
         ezstore.set('gl', this._map.painter.context.gl)
+
+        const adapter = await navigator.gpu.requestAdapter()
+        if (!adapter) return
+
+        const device = await adapter.requestDevice({
+            requiredLimits: {
+                maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize
+            }
+        })
+
+        ezstore.set('gpuDevice', device)
     }
 
     render(_: WebGL2RenderingContext, __: Array<number>) {
@@ -53,7 +64,9 @@ export default class TileManager implements CustomLayerInterface {
             isDEMTile: false,
             roundZoom: true,
         })
+        // console.log('coveringTiles', this.coveringTiles)
         const extendTiles = this._picker.extendTileCover(this.coveringTiles)
+        // console.log('extendTiles', extendTiles)
 
         this.debugLayer?.updateTileBounds(this.coveringTiles)
 
