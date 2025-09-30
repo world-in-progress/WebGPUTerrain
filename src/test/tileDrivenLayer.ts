@@ -313,7 +313,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         this.showRenderGroup = device.createBindGroup({
             layout: this.showPipeline.getBindGroupLayout(0),
             entries: [
-                { binding: 0, resource: device.createSampler({ minFilter: 'linear', magFilter: 'linear' }) },
+                { binding: 0, resource: device.createSampler({ minFilter: 'nearest', magFilter: 'nearest' }) },
                 { binding: 1, resource: this.terrainTexture.createView() },
                 { binding: 2, resource: this.paletteTexture.createView() },
                 { binding: 3, resource: { buffer: this.elevationRangeBuffer } }
