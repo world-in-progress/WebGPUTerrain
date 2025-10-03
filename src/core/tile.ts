@@ -13,8 +13,11 @@ export class Tile {
 
     width: number
     height: number
+    size: number
     overscaledTileID: OverscaledTileID
-    gpuTexture: GPUTexture | null
+    // gpuTexture: GPUTexture | null
+    textureIndex: number        // 记录tile在lru中的索引状态，不代表当前实际索引状态
+    currentTextureIndex: number // 当前实际索引状态，纹理写入前是父亲的，写入后等于textureIndex（优化空间巨大）
     parentTile: Tile | null = null
     u_topLeft: [number, number]
     u_scale: number
@@ -23,25 +26,26 @@ export class Tile {
     _actor: Actor | null = null
     gl: WebGL2RenderingContext | null = null
     gpuDevice: GPUDevice | null = null
-    bitmap: ImageBitmap | null = null
 
-    constructor(overscaledTileID: OverscaledTileID) {
+    constructor(overscaledTileID: OverscaledTileID, size: number = 512) {
         this.overscaledTileID = overscaledTileID
         this.width = 1
         this.height = 1
+        this.size = size
         this.u_topLeft = [0, 0]
         this.u_scale = 1
-        this.gpuTexture = null
+        this.textureIndex = -1
+        this.currentTextureIndex = -1
         this.status = 'ready'
         this.gl = ezStore.get<WebGL2RenderingContext>('gl')
         this.gpuDevice = ezStore.get<GPUDevice>('gpuDevice')
     }
 
-    injectParentTile(parentGPUTexture: GPUTexture, parentBitmap: ImageBitmap, tl: [number, number], scale: number) {
+    injectParentTile(parentTextureIndex: number, tl: [number, number], scale: number) {
         // injectParentTile(parent: Tile, tl: [number, number], scale: number) {
         // if (parent.status === 'loaded') {
-        this.gpuTexture = parentGPUTexture
-        this.bitmap = parentBitmap
+        this.textureIndex = parentTextureIndex
+        this.currentTextureIndex = parentTextureIndex
         this.u_topLeft = tl
         this.u_scale = scale
         // }
@@ -69,15 +73,15 @@ export class Tile {
         this._cancel = cancel
     }
 
-    load(tileUrl: string, cb?: () => void) {
+    load(tileUrl: string, textureAtlas: GPUTexture, textureIndex: number, cb?: () => void) {
         if (this.status === 'loaded') return
         if (this.status === 'loading') return
         if (this.status === 'aborted') return
 
         this.status = 'loading'
+        this.textureIndex = textureIndex
         if (!this.gl) console.warn('tile gl is null')
         if (!this.gpuDevice) console.warn('tile WebGPU device is null')
-        let gl = this.gl!
         let device = this.gpuDevice!
         const url = this.overscaledTileID.canonical.url(tileUrl)
         this.cancel = this.actor.send(
@@ -89,60 +93,34 @@ export class Tile {
             },
             (err, bitmap: ImageBitmap) => {
                 if (err) {
-                    // console.warn(err)
-                    // this.gpuTexture = createTexture2D(
-                    //     gl,
-                    //     this.width,
-                    //     this.height,
-                    //     gl.RGBA8,
-                    //     gl.RGBA,
-                    //     gl.UNSIGNED_BYTE,
-                    //     undefined,
-                    // )
-                    // this.gpuTexture = device.createTexture({
-                    //     label: url,
-                    //     format: 'rgba32float',
-                    //     size: [0, 0],
-                    //     usage: GPUTextureUsage.TEXTURE_BINDING |
-                    //         GPUTextureUsage.COPY_DST |
-                    //         GPUTextureUsage.RENDER_ATTACHMENT,
-                    // });
-                    this.gpuTexture = null
                     this.status = 'error'
                     return
                 }
 
-                this.bitmap = bitmap
                 this.width = bitmap.width
                 this.height = bitmap.height
-                // this.gpuTexture = createTexture2D(
-                //     gl,
-                //     this.width,
-                //     this.height,
-                //     gl.RGBA8,
-                //     gl.RGBA,
-                //     gl.UNSIGNED_BYTE,
-                //     bitmap,
-                //     gl.LINEAR,
-                // )
-                this.gpuTexture = device.createTexture({
-                    label: url,
-                    format: 'rgba8unorm',
-                    size: [bitmap.width, bitmap.height],
-                    usage: GPUTextureUsage.TEXTURE_BINDING |
-                        GPUTextureUsage.COPY_DST |
-                        GPUTextureUsage.RENDER_ATTACHMENT,
-                });
 
+                // TODO: process tile size
+                if (this.width !== this.size || this.height !== this.size) {
+                    console.warn('tile size is invalid', this.width, this.height)
+                    this.status = 'error'
+                    return
+                }
+                
+                const tilesPerRow = 4096 / 512;
+                const offsetX = (textureIndex % tilesPerRow) * 512;
+                const offsetY = Math.floor(textureIndex / tilesPerRow) * 512;
                 device.queue.copyExternalImageToTexture(
                     { source: bitmap, flipY: false },
-                    { texture: this.gpuTexture },
-                    { width: bitmap.width, height: bitmap.height },
+                    { texture: textureAtlas, origin: { x: offsetX, y: offsetY } },
+                    { width: 512, height: 512 },
                 );
 
                 this.u_topLeft = [0.0, 0.0]
                 this.u_scale = 1.0
                 this.status = 'loaded'
+
+                this.currentTextureIndex = this.textureIndex
 
                 cb && cb()
             },
@@ -154,7 +132,6 @@ export class Tile {
             this.cancel.cancel()
         } else if (this.status === 'loaded') {
             // this.gl!.deleteTexture(this.gpuTexture)
-            this.gpuTexture?.destroy()
         }
         this.status = 'aborted'
 

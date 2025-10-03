@@ -8,17 +8,22 @@ export type TileSourceType = {
     id: string
     type: 'raster'
     url: string
+    tileSize?: number
 }
 
 class LRUCache {
     cache: { [key: string]: any }
     keys: string[] // 维护了从少取用到频繁取用排序的key值， 所以遍历的时候建议逆序遍历
     capacity: number
+    freeIndices: Set<number> // 维护空闲的纹理索引
+    nextIndex: number // 下一个可用的新索引
 
     constructor(capacity: number) {
         this.capacity = capacity
         this.cache = {}
         this.keys = []
+        this.freeIndices = new Set()
+        this.nextIndex = 0
     }
 
     get<T>(key: string): T | null {
@@ -31,23 +36,54 @@ class LRUCache {
         return null
     }
 
+    // 提供insertIndex是因为，无论你是更新已有key的值，还是插入新key，还是在cache满溢时删除最老的key，在atlas中的行为都是更新某一索引的纹理
+    // 核心原理是不同于lrucache，atlas中的纹理须尽可能保证位置不变，无法实现与lru相同的重排序行为，因而需在lru中实现纹理索引管理
     put(key: string, value: any, cb?: (shiftKey: string) => void) {
+        let insertIndex = -1
+        console.log('--------------')
+        console.log('test', Object.keys(this.cache).length, this.capacity)
+        console.log('free', this.freeIndices.size, this.freeIndices)
         if (key in this.cache) {
+            console.log('branch 1')
             this.keys.splice(this.keys.indexOf(key), 1)
+            insertIndex = this.cache[key].textureIndex
         } else if (Object.keys(this.cache).length >= this.capacity) {
+            console.log('branch 2')
+
             const oldestKey = this.keys.shift()
+            insertIndex = this.cache[oldestKey!].textureIndex
+            if (insertIndex == -1) console.log(this.cache[oldestKey!])
             if (oldestKey) {
                 delete this.cache[oldestKey]
+            }
+        } else {
+            console.log('branch 3')
+
+            // 获取第一个空闲索引
+            if (this.freeIndices.size > 0) {
+                console.log('branch 3a')
+
+                insertIndex = Math.min(...this.freeIndices)
+                this.freeIndices.delete(insertIndex)
+            } else {
+                console.log('branch 3b')
+
+                insertIndex = this.nextIndex++
             }
         }
         this.cache[key] = value
         this.keys.push(key)
+        console.log(insertIndex)
+        return insertIndex
     }
 
     abort(key: string) {
         if (key in this.cache) {
+            const textureIndex = this.cache[key].textureIndex
             delete this.cache[key]
             this.keys = this.keys.filter((k) => k !== key)
+            // 将释放的索引加入空闲集合
+            this.freeIndices.add(textureIndex)
         }
     }
 
@@ -58,6 +94,8 @@ class LRUCache {
     release() {
         this.cache = {}
         this.keys = []
+        this.freeIndices.clear()
+        this.nextIndex = 0
     }
 }
 
@@ -66,8 +104,12 @@ export default class TileSource {
     type: 'raster'
 
     url: string
+    tileSize: number = 512
     dispatcher: Dispatcher
-    lruCache: LRUCache = new LRUCache(125)
+    lruCache: LRUCache = new LRUCache(64)
+
+    atlasSize: number = 4096
+    textureAtlas: GPUTexture
 
     _tileManager!: TileManager
 
@@ -75,25 +117,38 @@ export default class TileSource {
         this.id = desc.id
         this.type = desc.type
         this.url = desc.url
+        desc.tileSize && (this.tileSize = desc.tileSize)
         // Object.assign(this, desc)
         this.dispatcher = new Dispatcher(this)
+
+        const device = ezStore.get<GPUDevice>('gpuDevice')
+        this.textureAtlas = device!.createTexture({
+            label: `texture atlas for ${this.id}`,
+            format: 'rgba8unorm',
+            size: [this.atlasSize, this.atlasSize],
+            usage: GPUTextureUsage.TEXTURE_BINDING |
+                GPUTextureUsage.COPY_DST |
+                GPUTextureUsage.RENDER_ATTACHMENT,
+        });
     }
 
     loadTile(tile: OverscaledTileID) {
+
         if (this.lruCache!.has(tile.key.toString())) return
 
-        const data_tile = new Tile(tile)
+        const data_tile = new Tile(tile, this.tileSize)
         data_tile.actor = this.dispatcher.actor
-
         const closestTileInfo = this.findClosestAvailableTile(tile)
         if (closestTileInfo.tile) {
-            data_tile.injectParentTile(closestTileInfo.tile.gpuTexture!, closestTileInfo.tile.bitmap! , closestTileInfo.tl, closestTileInfo.scale)
+            data_tile.injectParentTile(closestTileInfo.tile.currentTextureIndex, closestTileInfo.tl, closestTileInfo.scale)
         } else {
             // console.log('😢, 燃尽了... 没找到爹地,闪烁一下吧！')
         }
-        this.lruCache.put(data_tile.id, data_tile)
+
+        const insertIndex = this.lruCache.put(data_tile.id, data_tile)
+        
         const map = ezStore.get<mapboxgl.Map>('map')
-        data_tile.load(this.url, () => {
+        data_tile.load(this.url, this.textureAtlas, insertIndex, () => {
             map?.triggerRepaint()
         })
     }
