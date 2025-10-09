@@ -40,40 +40,40 @@ class LRUCache {
     // 核心原理是不同于lrucache，atlas中的纹理须尽可能保证位置不变，无法实现与lru相同的重排序行为，因而需在lru中实现纹理索引管理
     put(key: string, value: any, cb?: (shiftKey: string) => void) {
         let insertIndex = -1
-        console.log('--------------')
-        console.log('test', Object.keys(this.cache).length, this.capacity)
-        console.log('free', this.freeIndices.size, this.freeIndices)
+        // console.log('--------------')
+        // console.log('test', Object.keys(this.cache).length, this.capacity)
+        // console.log('free', this.freeIndices.size, this.freeIndices)
         if (key in this.cache) {
-            console.log('branch 1')
+            // console.log('branch 1')
             this.keys.splice(this.keys.indexOf(key), 1)
             insertIndex = this.cache[key].textureIndex
         } else if (Object.keys(this.cache).length >= this.capacity) {
-            console.log('branch 2')
+            // console.log('branch 2')
 
             const oldestKey = this.keys.shift()
             insertIndex = this.cache[oldestKey!].textureIndex
-            if (insertIndex == -1) console.log(this.cache[oldestKey!])
+            // if (insertIndex == -1) console.log(this.cache[oldestKey!])
             if (oldestKey) {
                 delete this.cache[oldestKey]
             }
         } else {
-            console.log('branch 3')
+            // console.log('branch 3')
 
             // 获取第一个空闲索引
             if (this.freeIndices.size > 0) {
-                console.log('branch 3a')
+                // console.log('branch 3a')
 
                 insertIndex = Math.min(...this.freeIndices)
                 this.freeIndices.delete(insertIndex)
             } else {
-                console.log('branch 3b')
+                // console.log('branch 3b')
 
                 insertIndex = this.nextIndex++
             }
         }
         this.cache[key] = value
         this.keys.push(key)
-        console.log(insertIndex)
+        // console.log(insertIndex)
         return insertIndex
     }
 
