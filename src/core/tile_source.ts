@@ -140,6 +140,7 @@ export default class TileSource {
         data_tile.actor = this.dispatcher.actor
         const closestTileInfo = this.findClosestAvailableTile(tile)
         if (closestTileInfo.tile) {
+            this.lruCache.get(closestTileInfo.tile.id)
             data_tile.injectParentTile(closestTileInfo.tile.currentTextureIndex, closestTileInfo.tl, closestTileInfo.scale)
         } else {
             // console.log('😢, 燃尽了... 没找到爹地,闪烁一下吧！')
