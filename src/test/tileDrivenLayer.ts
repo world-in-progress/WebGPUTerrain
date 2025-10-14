@@ -50,7 +50,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     private terrainTexture: GPUTexture | null = null
     private depthTexture: GPUTexture | null = null
     private paletteTexture: GPUTexture | null = null
-    private elevationRange = [-10.06899999999999, 0.3745]
+    private elevationRange = [-20.5389251709, 17.6541957855]
 
     // TextLayer resources
     constructor(id: string, tileManager: TileManager) {

@@ -29,6 +29,11 @@ fn floorAdjust(t: f32, intervalNum: u32) -> f32 {
     return floor(t * f32(intervalNum)) / f32(intervalNum);
 }
 
+fn nan() -> f32 {
+    let a = 0.0;
+    let b = 0.0;
+    return a / b;
+}
 
 
 /**
@@ -158,17 +163,19 @@ fn vsMain(
     let G = u32(floor(rgbHeight.g * 256.0));
     let B = u32(floor(rgbHeight.b * 256.0));
 
-    let height = -10000.0 + ((f32(R) * 65536.0 + f32(G) * 256.0 + f32(B)) * 0.1);
+    var height = -10000.0 + ((f32(R) * 65536.0 + f32(G) * 256.0 + f32(B)) * 0.1);
 
     var out : VSOut;
 
     let offsetInTile = vec2f(mix(0, 8192, newUV[0]), mix(0, 8192, newUV[1]));
-    out.position = mvp * vec4f(offsetInTile, 100.0 * height, 1.0);
+    out.position = mvp * vec4f(offsetInTile,  50 * height, 1.0);
 
     // out.position = mvp * vec4f(offsetInTile, 0.0, 1.0);
-
     out.position.z = (out.position.z * 0.5) + 0.5;      // map z-value from [-1,1] to [0,1]
     out.uv = newUV;
+    if (height < -9999.0 || height > 0.0) {
+         out.position.z = nan();
+    }
 
     return out;
 }

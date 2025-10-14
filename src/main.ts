@@ -22,7 +22,7 @@ mapboxgl.accessToken = 'pk.eyJ1IjoieWNzb2t1IiwiYSI6ImNrenozdWdodDAza3EzY3BtdHh4c
 
 const map = new mapboxgl.Map({
     style: 'mapbox://styles/mapbox/satellite-streets-v12',
-    center: [120.2803920596891106, 34.3030449664098393],
+    center: [-78.0477199999999982,33.8124048383671578],
     projection: 'mercator',
     container: 'map',
     antialias: true,
