@@ -94,25 +94,6 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         this.gpuOverlay = overlay
         this.resizeCanvas()
 
-        this.map.addSource('canvas-source', {
-            type: 'canvas',
-            canvas: 'gpuCanvas',
-            coordinates: [
-                [-90, -90],
-                [90, -90],
-                [90, 90],
-                [-90, 90]
-            ],
-            animate: false
-        } as any);
-
-        this.map.addLayer({
-            id: 'canvas-layer',
-            type: 'raster',
-            source: 'canvas-source'
-        });
-
-
         const device = ezstore.get('gpuDevice') as GPUDevice
 
         const context = overlay.getContext('webgpu')
@@ -386,7 +367,6 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         // [neighborIndex, levelDiff, edgeIndex, samplingDirIdx] arranged alternately in the sequence N, S, W, E, NW, NE, SW, SE
         const neighborDataArray = new Int32Array(tileCount * valuesPerTile);    
 
-        console.log(tiles, validTiles)
         validTiles.forEach((rasterTile, i) => {
             const posMatrix = rasterTile.tilePosMatrix();
             const tMVP = mat4.create();

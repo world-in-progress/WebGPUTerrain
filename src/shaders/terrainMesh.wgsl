@@ -170,7 +170,7 @@ fn vsMain(
 
     out.h = height;
     out.position.z = (out.position.z * 0.5) + 0.5;      // map z-value from [-1,1] to [0,1]
-    if (height < -9999.0 || height > 0.0) {
+    if (height < -9999.0) {
          out.position.z = nan();
     }
 

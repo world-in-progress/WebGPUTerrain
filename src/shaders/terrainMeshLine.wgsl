@@ -171,7 +171,7 @@ fn vsMain(
     // out.position = mvp * vec4f(offsetInTile, 0.0, 1.0);
     out.position.z = (out.position.z * 0.5) + 0.5;      // map z-value from [-1,1] to [0,1]
     out.uv = newUV;
-    if (height < -9999.0 || height > 0.0) {
+    if (height < -9999.0) {
          out.position.z = nan();
     }
 
@@ -183,7 +183,7 @@ fn fsMain(
     in:VSOut,
 ) -> @location(0) vec4f {
     if (in.uv[0] == 0.0 || in.uv[0] == 1.0 || in.uv[1] == 0.0 || in.uv[1] == 1.0) {
-        return vec4f(0.0, 1.0, 1.0, 1.0);
+        return vec4f(0.0, 0.5, 0.0, 1.0);
     } 
     return vec4f(0.0, 1.0, 0.0, 1.0);
 }
