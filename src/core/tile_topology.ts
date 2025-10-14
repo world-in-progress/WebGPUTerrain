@@ -3,14 +3,13 @@
 // Input tile type and output neighbor info definitions:
 
 type Tile = {
-  id: number;
   z: number; // level
   x: number; // column
   y: number; // row (y-axis down)
 };
 
 type NeighborInfo = {
-  neighborId: number; // -1 when none or "multiple finer tiles" case
+  neighborIndex: number; // 邻居瓦片在原瓦片数组中的索引值，-1表示无邻居
   levelDiff: number; // -1 for "one or more finer tiles" per your rule
   edgeIndex: number;  // 小边在大边上所处的位置索引(默认为0)
 };
@@ -33,17 +32,21 @@ function keyXY(x: number, y: number) {
 
 /**
  * Compute neighbors per tile.
- * - tiles: input array of tiles with id and z,x,y
- * - returns Map from tile.id -> NeighborInfo[8] (order as DIRS)
+ * - tiles: input array of tiles with z,x,y
+ * - returns Map from tile index -> NeighborInfo[8] (order as DIRS)
  */
 function computeTileNeighbors(tiles: Tile[]) {
   // Build per-level maps for quick lookup: level -> Map<"x,y", Tile>
   const levelMap: Map<number, Map<string, Tile>> = new Map();
+  // tile object -> index 映射，供 neighborIndex 使用
+  const tileToIndex: Map<Tile, number> = new Map();
   let minZ = Infinity;
   let maxZ = -Infinity;
-  for (const t of tiles) {
+  for (let i = 0; i < tiles.length; i++) {
+    const t = tiles[i];
     if (!levelMap.has(t.z)) levelMap.set(t.z, new Map());
     levelMap.get(t.z)!.set(keyXY(t.x, t.y), t);
+    tileToIndex.set(t, i);
     if (t.z < minZ) minZ = t.z;
     if (t.z > maxZ) maxZ = t.z;
   }
@@ -53,6 +56,12 @@ function computeTileNeighbors(tiles: Tile[]) {
     const m = levelMap.get(z);
     if (!m) return undefined;
     return m.get(keyXY(x, y));
+  }
+
+  // helper: get neighbor index by tile object
+  function getNeighborIndexByTile(t: Tile | undefined): number {
+    if (!t) return -1;
+    return tileToIndex.get(t) ?? -1;
   }
 
   // helper: return integer bounds [min,max) in units of 1/2^Zmax for tile (z,x,y)
@@ -96,7 +105,7 @@ function computeTileNeighbors(tiles: Tile[]) {
   }
 
   // For each tile we produce NeighborInfo[8]
-  const result: Map<string | number, NeighborInfo[]> = new Map();
+  const result: Map<number, NeighborInfo[]> = new Map();
 
   // Precompute sorted list of levels for iteration
   // (removed) const levels = Array.from(levelMap.keys()).sort((a, b) => a - b);
@@ -130,7 +139,11 @@ function computeTileNeighbors(tiles: Tile[]) {
       const same = lookupExact(tile.z, nx_same, ny_same);
       if (same) {
         const edgeIdx = (dir.dx === 0 || dir.dy === 0) ? 0 : 0; // 同级边邻接时索引恒为0
-        neighbors.push({ neighborId: same.id, levelDiff: 0, edgeIndex: edgeIdx });
+        neighbors.push({ 
+          neighborIndex: getNeighborIndexByTile(same),
+          levelDiff: 0, 
+          edgeIndex: edgeIdx
+        });
         continue;
       }
 
@@ -183,7 +196,11 @@ function computeTileNeighbors(tiles: Tile[]) {
       }
       if (foundCoarser && coarserZ !== null) {
         const edgeIdx = (dir.dx === 0 || dir.dy === 0) ? computeEdgeIndexFor(dir, tile, foundCoarser) : 0;
-        neighbors.push({ neighborId: foundCoarser.id, levelDiff: tile.z - coarserZ, edgeIndex: edgeIdx });
+        neighbors.push({ 
+          neighborIndex: getNeighborIndexByTile(foundCoarser),
+          levelDiff: tile.z - coarserZ, 
+          edgeIndex: edgeIdx
+        });
         continue;
       }
 
@@ -249,15 +266,16 @@ function computeTileNeighbors(tiles: Tile[]) {
 
       if (foundAnyFiner) {
         // per rule: when adjacent finer tiles exist (possibly >1)
-        neighbors.push({ neighborId: -1, levelDiff: 0, edgeIndex: 0 });
+        neighbors.push({ neighborIndex: -1, levelDiff: 0, edgeIndex: 0 });
         continue;
       }
 
       // 4) no neighbor found
-      neighbors.push({ neighborId: -1, levelDiff: 0, edgeIndex: 0 });
+      neighbors.push({ neighborIndex: -1, levelDiff: 0, edgeIndex: 0 });
     } // end each DIR
 
-    result.set(tile.id, neighbors);
+    // 结果键直接用瓦片在数组中的索引
+    result.set(tileToIndex.get(tile)!, neighbors);
   } // end each tile
 
   return result;
@@ -306,8 +324,8 @@ function mapCandidateToCorner(candidate: number, cornerDir: number): number {
  * 基于网格邻居信息计算实际采样方向索引。
  * 
  * 每个网格拥有 8 个方向的邻居（N, S, W, E, NW, NE, SW, SE），
- * 每个邻居包含 neighborId 与 levelDiff 两个属性：
- * - neighborId = -1 表示该方向无邻居；
+ * 每个邻居包含 neighborIndex 与 levelDiff 两个属性：
+ * - neighborIndex = -1 表示该方向无邻居；
  * - levelDiff 表示当前网格与邻居间的层级差。
  * 
  * 计算目标：生成一个长度为 8 的数组，数组每个元素为实际采样的方向索引（0–7 或 -1），
@@ -316,7 +334,7 @@ function mapCandidateToCorner(candidate: number, cornerDir: number): number {
  * -----------------------
  * 规则 1：四个主方向（N, S, W, E）
  * -----------------------
- * (1) 若 neighborId = -1，说明该方向无邻居或层级更小，直接采样自身，返回 -1；
+ * (1) 若 neighborIndex = -1，说明该方向无邻居或层级更小，直接采样自身，返回 -1；
  * (2) 若 levelDiff = 0，表示该方向网格同级，此时遵循“左、上优先”；
  * (3) 若 levelDiff > 0，表示邻居层级更高，直接选用邻居网格，返回对应方向索引。
  * 
@@ -329,7 +347,7 @@ function mapCandidateToCorner(candidate: number, cornerDir: number): number {
  *   SW ← (S, W, SW)
  *   SE ← (S, E, SE)
  * 
- * 首先求取这三个方向中有效邻居（neighborId ≠ -1）的 levelDiff 最大值。
+ * 首先求取这三个方向中有效邻居（neighborIndex ≠ -1）的 levelDiff 最大值。
  * 
  * (1) 若最大值 = 0：
  *    - 候选集合为“自身(-1)”与这些方向中 levelDiff = 0 的邻居；
@@ -342,7 +360,7 @@ function mapCandidateToCorner(candidate: number, cornerDir: number): number {
  *    - 候选集合为三个方向中 levelDiff 等于最大值的邻居；
  *    - 若有多个并列，则同样按全局优先级 NW > NE > SW > SE 选取。
  * 
- * (3) 若所有邻居 neighborId = -1，则该角点采样自身，返回 -1。
+ * (3) 若所有邻居 neighborIndex = -1，则该角点采样自身，返回 -1。
  * 
  * -----------------------
  * 方向索引约定
@@ -361,8 +379,8 @@ function computeSamplingIndices(neighbors: NeighborInfo[]): number[] {
 
   // ---- 前四个方向 N,S,W,E ----
   for (const dir of [0, 1, 2, 3]) {
-    const { neighborId, levelDiff } = neighbors[dir]
-    if (neighborId === -1) {
+    const { neighborIndex, levelDiff } = neighbors[dir]
+    if (neighborIndex === -1) {
       result[dir] = -1 // 采样自身
     } else if (levelDiff === 0) {
       // N 和 W 选邻居；S 和 E 采样自身
@@ -388,8 +406,8 @@ function computeSamplingIndices(neighbors: NeighborInfo[]): number[] {
   const CORNER_PRIORITY = [4, 5, 6, 7]
 
   for (const { dir, check } of cornerGroups) {
-    // 候选中去掉 neighborId=-1
-    const valid = check.filter(i => neighbors[i].neighborId !== -1)
+    // 候选中去掉 neighborIndex=-1
+    const valid = check.filter(i => neighbors[i].neighborIndex !== -1)
     if (valid.length === 0) {
       result[dir] = -1
       continue
@@ -399,8 +417,8 @@ function computeSamplingIndices(neighbors: NeighborInfo[]): number[] {
     const maxDiff = Math.max(...valid.map(i => neighbors[i].levelDiff))
 
     // 构建 candidates：
-    // - 若 maxDiff === 0：候选是 自身(-1) + 有 levelDiff===0 的那些邻居（且 neighborId != -1）
-    // - 若 maxDiff  > 0：候选是那些 levelDiff === maxDiff 的邻居（且 neighborId != -1）
+    // - 若 maxDiff === 0：候选是 自身(-1) + 有 levelDiff===0 的那些邻居（且 neighborIndex != -1）
+    // - 若 maxDiff  > 0：候选是那些 levelDiff === maxDiff 的邻居（且 neighborIndex != -1）
     let candidates: number[]
     if (maxDiff === 0) {
       const sameLevel = valid.filter(i => neighbors[i].levelDiff === 0)

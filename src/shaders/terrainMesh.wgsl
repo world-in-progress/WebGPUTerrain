@@ -11,8 +11,7 @@ struct VSOut {
 @group(1) @binding(1) var<storage, read> topLeftArray : array<vec2f>;
 @group(1) @binding(2) var<storage, read> scaleArray : array<f32>;
 @group(1) @binding(3) var<storage, read> textureIndexArray : array<u32>;
-@group(1) @binding(4) var<storage, read> texReverseLookupArray : array<u32>;   // textureIndex反查表，用于定位textureIndex对应的instance
-@group(1) @binding(5) var<storage, read> neighborArray : array<i32>;    // sequence of [neighborId, levelDiff, edgeIndex, samplingDirIdx]
+@group(1) @binding(4) var<storage, read> neighborArray : array<i32>;    // sequence of [neighborIndex, levelDiff, edgeIndex, samplingDirIdx]
 
 const eps: f32 = 1e-6;
 
@@ -131,7 +130,6 @@ fn vsMain(
     @builtin(vertex_index) vertexIndex : u32, 
     @builtin(instance_index) instanceIndex : u32
 ) -> VSOut {
-
     let mvp = mvpArray[instanceIndex];
     let textureIndex = textureIndexArray[instanceIndex];
 
@@ -145,8 +143,8 @@ fn vsMain(
     let dirIdx = getDirectionIndex(newUV);
     let samplingDirIdx = select(-1, neighborArray[32 * i32(instanceIndex) + 4 * dirIdx + 3], dirIdx >= 0);
 
-    let targetTextureIdx = select(textureIndex, u32(neighborArray[32 * i32(instanceIndex) + 4 * samplingDirIdx]), samplingDirIdx >= 0);
-    let targetInstanceIdx = texReverseLookupArray[targetTextureIdx];
+    let targetInstanceIdx = select(instanceIndex, u32(neighborArray[32 * i32(instanceIndex) + 4 * samplingDirIdx]), samplingDirIdx >= 0);
+    let targetTextureIdx = textureIndexArray[targetInstanceIdx];
 
     // Calculate uv in target tile (not texture)
     let samplingUV = calcSamplingUV(newUV, samplingDirIdx, instanceIndex);

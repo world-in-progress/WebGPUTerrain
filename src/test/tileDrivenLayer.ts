@@ -1,7 +1,6 @@
 import { mat4 } from 'gl-matrix'
 import TileManager from '../core/tile_manager'
 import TileSource from '../core/tile_source'
-import { createShader } from '../util/glLib'
 import ezstore from '../core/store'
 import plane from '../util/plane'
 import { computeTileNeighbors, computeSamplingIndices } from '../core/tile_topology'
@@ -80,7 +79,6 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     }
 
     async onAdd(map: mapboxgl.Map, _: WebGL2RenderingContext) {
-        test()
         this.map = map
         this.ready = true
 
@@ -222,7 +220,6 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             lineIndices.push(i0, i1, i1, i2, i2, i0);
         }
         const lineIndexArray = new Uint16Array(lineIndices)
-
 
         const uvBuffer = device.createBuffer({
             label: 'uv buffer',
@@ -378,18 +375,18 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
 
         // Prepare neighbor data
         const tileInfo = validTiles.map(tile => {
-            let id = tile.currentTextureIndex
             let { x, y, z } = tile.overscaledTileID.canonical
-            return { id, x, y, z }
+            return { key: tile.overscaledTileID.canonical.key, x, y, z }
         })
         const neighborData = computeTileNeighbors(tileInfo)
 
         const neighborCount = 8;
         const valuesPerNeighbor = 4;
         const valuesPerTile = neighborCount * valuesPerNeighbor;
-        // [neighborId, levelDiff, edgeIndex, samplingDirIdx] arranged alternately in the sequence N, S, W, E, NW, NE, SW, SE
+        // [neighborIndex, levelDiff, edgeIndex, samplingDirIdx] arranged alternately in the sequence N, S, W, E, NW, NE, SW, SE
         const neighborDataArray = new Int32Array(tileCount * valuesPerTile);    
 
+        console.log(tiles, validTiles)
         validTiles.forEach((rasterTile, i) => {
             const posMatrix = rasterTile.tilePosMatrix();
             const tMVP = mat4.create();
@@ -402,23 +399,16 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
 
             // Fill neighbor data array
             const baseIndex = i * valuesPerTile;
-            const tileNeighborData = neighborData.get(rasterTile.currentTextureIndex)!
+            const tileNeighborData = neighborData.get(i)!
             const samplingIndices = computeSamplingIndices(tileNeighborData)    // determine which directional texture to sample
             tileNeighborData.forEach((n, ni) => {
                 const offset = baseIndex + ni * valuesPerNeighbor;
-                neighborDataArray[offset] = n.neighborId;
+                neighborDataArray[offset] = n.neighborIndex;
                 neighborDataArray[offset + 1] = n.levelDiff;
                 neighborDataArray[offset + 2] = n.edgeIndex;
                 neighborDataArray[offset + 3] = samplingIndices[ni];
             });
         });
-
-        const texReverseLookupArray = new Uint32Array(64);
-        texReverseLookupArray.fill(0xffffffff);
-        for (let i = 0; i < textureIndexArray.length; i++) {
-            const value = textureIndexArray[i];
-            texReverseLookupArray[value] = i;
-        }
 
         const mvpBuffer = this.gpuDevice.createBuffer({
             label: 'mvp buffer',
@@ -440,11 +430,6 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             size: textureIndexArray.byteLength,
             usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
         });
-        const texReverseLookupBuffer = this.gpuDevice.createBuffer({
-            label: 'texture reverse lookup buffer',
-            size: texReverseLookupArray.byteLength,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-        });
         const neighborDataBuffer = this.gpuDevice.createBuffer({
             label: 'neighbor data buffer',
             size: neighborDataArray.byteLength,
@@ -455,7 +440,6 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         this.gpuDevice.queue.writeBuffer(topLeftBuffer, 0, topLeftArray)
         this.gpuDevice.queue.writeBuffer(scaleBuffer, 0, scaleArray)
         this.gpuDevice.queue.writeBuffer(textureIndexBuffer, 0, textureIndexArray)
-        this.gpuDevice.queue.writeBuffer(texReverseLookupBuffer, 0, texReverseLookupArray)
         this.gpuDevice.queue.writeBuffer(neighborDataBuffer, 0, neighborDataArray)
 
         // Bind tile render group
@@ -466,8 +450,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
                 { binding: 1, resource: { buffer: topLeftBuffer } },
                 { binding: 2, resource: { buffer: scaleBuffer } },
                 { binding: 3, resource: { buffer: textureIndexBuffer } },
-                { binding: 4, resource: { buffer: texReverseLookupBuffer } },
-                { binding: 5, resource: { buffer: neighborDataBuffer } },
+                { binding: 4, resource: { buffer: neighborDataBuffer } },
             ],
         });
 
@@ -478,8 +461,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
                 { binding: 1, resource: { buffer: topLeftBuffer } },
                 { binding: 2, resource: { buffer: scaleBuffer } },
                 { binding: 3, resource: { buffer: textureIndexBuffer } },
-                { binding: 4, resource: { buffer: texReverseLookupBuffer } },
-                { binding: 5, resource: { buffer: neighborDataBuffer } },
+                { binding: 4, resource: { buffer: neighborDataBuffer } },
             ],
         });
 
@@ -553,15 +535,16 @@ async function loadImage(url: string) {
 function test() {
     const sample = testData.map(tile => {
         return {
-            id: tile.index,
+            key: tile.index,
             z: tile.id.canonical.z,
             x: tile.id.canonical.x,
             y: tile.id.canonical.y
         }
     })
     const out = computeTileNeighbors(sample);
+    let count = 0;
     for (const t of sample) {
-        const list = out.get(t.id)!;
-        console.log(t.id, list)
+        const list = out.get(t.key)!;
+        console.log(count++, t.key, list)
     }
 }
