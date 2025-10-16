@@ -282,7 +282,8 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
                 { binding: 0, resource: { buffer: uvBuffer } },
                 { binding: 1, resource: { buffer: tileSizeBuffer } },
                 { binding: 2, resource: { buffer: sectorSizeBuffer } },
-                { binding: 3, resource: this.tileSource.textureAtlas.createView() }
+                { binding: 3, resource: this.tileSource.textureAtlas.createView() },
+                { binding: 4, resource: this.tileSource.textureAtlas2.createView() }
             ]
         })
 
@@ -292,7 +293,8 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
                 { binding: 0, resource: { buffer: uvBuffer } },
                 { binding: 1, resource: { buffer: tileSizeBuffer } },
                 { binding: 2, resource: { buffer: sectorSizeBuffer } },
-                { binding: 3, resource: this.tileSource.textureAtlas.createView() }
+                { binding: 3, resource: this.tileSource.textureAtlas.createView() },
+                { binding: 4, resource: this.tileSource.textureAtlas2.createView() }
             ]
         })
 

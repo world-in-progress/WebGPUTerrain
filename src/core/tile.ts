@@ -73,7 +73,7 @@ export class Tile {
         this._cancel = cancel
     }
 
-    load(tileUrl: string, textureAtlas: GPUTexture, textureIndex: number, cb?: () => void) {
+    load(tileUrl: string, textureAtlas: GPUTexture, textureAtlas2: GPUTexture, textureIndex: number, cb?: () => void) {
         if (this.status === 'loaded') return
         if (this.status === 'loading') return
         if (this.status === 'aborted') return
@@ -106,13 +106,16 @@ export class Tile {
                     this.status = 'error'
                     return
                 }
+
+                let sampleTexture = textureIndex < 64 ? textureAtlas : textureAtlas2
+                let localIndex = textureIndex % 64;
                 
                 const tilesPerRow = 4096 / 512;
-                const offsetX = (textureIndex % tilesPerRow) * 512;
-                const offsetY = Math.floor(textureIndex / tilesPerRow) * 512;
+                const offsetX = (localIndex % tilesPerRow) * 512;
+                const offsetY = Math.floor(localIndex / tilesPerRow) * 512;
                 device.queue.copyExternalImageToTexture(
                     { source: bitmap, flipY: false },
-                    { texture: textureAtlas, origin: { x: offsetX, y: offsetY } },
+                    { texture: sampleTexture, origin: { x: offsetX, y: offsetY } },
                     { width: 512, height: 512 },
                 );
 

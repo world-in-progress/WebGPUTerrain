@@ -106,10 +106,11 @@ export default class TileSource {
     url: string
     tileSize: number = 512
     dispatcher: Dispatcher
-    lruCache: LRUCache = new LRUCache(64)
+    lruCache: LRUCache = new LRUCache(128)  // 64 is not enough for smooth rendering
 
     atlasSize: number = 4096
     textureAtlas: GPUTexture
+    textureAtlas2: GPUTexture
 
     _tileManager!: TileManager
 
@@ -124,6 +125,15 @@ export default class TileSource {
         const device = ezStore.get<GPUDevice>('gpuDevice')
         this.textureAtlas = device!.createTexture({
             label: `texture atlas for ${this.id}`,
+            format: 'rgba8unorm',
+            size: [this.atlasSize, this.atlasSize],
+            usage: GPUTextureUsage.TEXTURE_BINDING |
+                GPUTextureUsage.COPY_DST |
+                GPUTextureUsage.RENDER_ATTACHMENT,
+        });
+
+        this.textureAtlas2 = device!.createTexture({
+            label: `expansion texture atlas for ${this.id}`,
             format: 'rgba8unorm',
             size: [this.atlasSize, this.atlasSize],
             usage: GPUTextureUsage.TEXTURE_BINDING |
@@ -149,7 +159,7 @@ export default class TileSource {
         const insertIndex = this.lruCache.put(data_tile.id, data_tile)
         
         const map = ezStore.get<mapboxgl.Map>('map')
-        data_tile.load(this.url, this.textureAtlas, insertIndex, () => {
+        data_tile.load(this.url, this.textureAtlas, this.textureAtlas2, insertIndex, () => {
             map?.triggerRepaint()
         })
     }

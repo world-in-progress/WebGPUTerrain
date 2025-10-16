@@ -7,6 +7,7 @@ struct VSOut {
 @group(0) @binding(1) var<uniform> tileSize : u32;
 @group(0) @binding(2) var<uniform> sectorSize : u32;
 @group(0) @binding(3) var textureAtlas : texture_2d<f32>;
+@group(0) @binding(4) var textureAtlas2 : texture_2d<f32>;
 @group(1) @binding(0) var<storage, read> mvpArray : array<mat4x4<f32>>;
 @group(1) @binding(1) var<storage, read> topLeftArray : array<vec2f>;
 @group(1) @binding(2) var<storage, read> scaleArray : array<f32>;
@@ -131,7 +132,6 @@ fn vsMain(
     @builtin(instance_index) instanceIndex : u32
 ) -> VSOut {
     let mvp = mvpArray[instanceIndex];
-    let textureIndex = textureIndexArray[instanceIndex];
 
     // Fetch uv in current tile
     let uv = vec2f(uvArray[2 * vertexIndex], uvArray[2 * vertexIndex + 1]);
@@ -144,19 +144,22 @@ fn vsMain(
     let samplingDirIdx = select(-1, neighborArray[32 * i32(instanceIndex) + 4 * dirIdx + 3], dirIdx >= 0);
 
     let targetInstanceIdx = select(instanceIndex, u32(neighborArray[32 * i32(instanceIndex) + 4 * samplingDirIdx]), samplingDirIdx >= 0);
-    let targetTextureIdx = textureIndexArray[targetInstanceIdx];
+    let targetTextureIdx = textureIndexArray[targetInstanceIdx] % 64;
+    let atlasIdx = textureIndexArray[targetInstanceIdx] / 64u; // 0 -> textureAtlas, 1 -> textureAtlas2
 
     // Calculate uv in target tile (not texture)
     let samplingUV = calcSamplingUV(newUV, samplingDirIdx, instanceIndex);
 
     // Decode elevation from terrain-tgb texture
-    let atlasSize = textureDimensions(textureAtlas, 0).x;
+    let atlasSize = textureDimensions(textureAtlas, 0).x; // 两个图集应当同尺寸
     let localUV = samplingUV * scaleArray[targetInstanceIdx] + topLeftArray[targetInstanceIdx];     // calculate uv in target texture
     let tilesPerRow = u32(atlasSize / tileSize);
     let tileX = targetTextureIdx % u32(tilesPerRow);
     let tileY = targetTextureIdx / u32(tilesPerRow);
     let atlasCoord = vec2<u32>(localUV * f32(tileSize - 1)) + vec2(tileX, tileY) * tileSize;
-    let rgbHeight : vec4f = textureLoad(textureAtlas, atlasCoord, 0);
+    let rgb0 : vec4f = textureLoad(textureAtlas, atlasCoord, 0);
+    let rgb1 : vec4f = textureLoad(textureAtlas2, atlasCoord, 0);
+    let rgbHeight : vec4f = select(rgb0, rgb1, atlasIdx == 1u);
     let R = u32(floor(rgbHeight.r * 256.0));
     let G = u32(floor(rgbHeight.g * 256.0));
     let B = u32(floor(rgbHeight.b * 256.0));
