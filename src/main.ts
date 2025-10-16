@@ -1,6 +1,8 @@
-import mapboxgl from 'mapbox-gl'
+import mapboxgl, { LngLat } from 'mapbox-gl'
 import TileManager from './core/tile_manager'
 import { TileDrivenLayer } from './test/tileDrivenLayer'
+import Stats from 'three/addons/libs/stats.module.js'
+
 // DOM Configuration //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 // Map
@@ -22,11 +24,11 @@ mapboxgl.accessToken = 'pk.eyJ1IjoieWNzb2t1IiwiYSI6ImNrenozdWdodDAza3EzY3BtdHh4c
 
 const map = new mapboxgl.Map({
     style: 'mapbox://styles/mapbox/satellite-streets-v12',
-    center: [-78.0477199999999982,33.8124048383671578],
+    center: [-78, 33.9],
     projection: 'mercator',
     container: 'map',
     antialias: true,
-    zoom: 12,
+    zoom: 14,
 })
 
 map.on('load', () => {
@@ -35,6 +37,17 @@ map.on('load', () => {
 
     addContrastDom(tileManager)
 })
+
+const stats = new Stats()
+stats.showPanel(0)
+stats.dom.style.position = 'absolute'
+stats.dom.style.left = '90vw'
+stats.dom.style.top = '0px'
+document.body.appendChild(stats.domElement)
+
+map.on('render', () => {
+    stats.update();
+});
 
 // map.on('moveend', () => {
 //     const {
@@ -98,6 +111,64 @@ function addContrastDom(tileManager: TileManager) {
         }
     }
     domfrag.appendChild(button3)
+
+
+    const button4 = document.createElement('button')
+    button4.innerText = 'stress-test'
+    button4.onclick = () => {
+        // 简单的开始/停止切换
+        const RUN_FLAG_KEY = '__stress_running__'
+        const RAF_ID_KEY = '__stress_raf_id__'
+        const TARGET_KEY = '__stress_target__'
+        const START_TIME_KEY = '__stress_start_time__'
+
+        const anyMap = map as any
+        const running: boolean = !!anyMap[RUN_FLAG_KEY]
+
+        if (running) {
+            // 停止
+            const rafId: number | undefined = anyMap[RAF_ID_KEY]
+            if (rafId !== undefined) cancelAnimationFrame(rafId)
+            anyMap[RUN_FLAG_KEY] = false
+            anyMap[RAF_ID_KEY] = undefined
+            anyMap[TARGET_KEY] = undefined
+            anyMap[START_TIME_KEY] = undefined
+            // 可选择复位视图（保持当前视图更直观）
+            // map.setPitch(0)
+            // map.setBearing(0)
+            button4.innerText = 'stress-test'
+            return
+        }
+
+        // 启动
+        const target = new LngLat(-78, 33.9) // 以当前中心为旋转中心
+        const pitch = 60
+        const degPerSec = 30
+
+        map.setCenter(target)
+        map.setPitch(pitch)
+        map.setZoom(14)
+
+        anyMap[RUN_FLAG_KEY] = true
+        anyMap[TARGET_KEY] = target
+        anyMap[START_TIME_KEY] = performance.now()
+
+        const step = (now: number) => {
+            if (!anyMap[RUN_FLAG_KEY]) return
+            const startTime: number = anyMap[START_TIME_KEY]
+            const elapsedSec = (now - startTime) / 1000
+            const bearing = (elapsedSec * degPerSec) % 360
+            // 固定中心，更新俯仰与方位角
+            map.setPitch(pitch)
+            map.setBearing(bearing)
+            anyMap[RAF_ID_KEY] = requestAnimationFrame(step)
+            map.triggerRepaint()
+        }
+
+        anyMap[RAF_ID_KEY] = requestAnimationFrame(step)
+        button4.innerText = 'stop-stress'
+    }
+    domfrag.appendChild(button4)
 
     container.appendChild(domfrag)
 }

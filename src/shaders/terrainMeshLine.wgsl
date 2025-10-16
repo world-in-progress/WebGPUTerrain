@@ -166,7 +166,7 @@ fn vsMain(
     var out : VSOut;
 
     let offsetInTile = vec2f(mix(0, 8192, newUV[0]), mix(0, 8192, newUV[1]));
-    out.position = mvp * vec4f(offsetInTile,  50 * height, 1.0);
+    out.position = mvp * vec4f(offsetInTile, 20 * height, 1.0);
 
     // out.position = mvp * vec4f(offsetInTile, 0.0, 1.0);
     out.position.z = (out.position.z * 0.5) + 0.5;      // map z-value from [-1,1] to [0,1]

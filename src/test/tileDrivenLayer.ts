@@ -8,6 +8,7 @@ import testData from './testData'
 import terrainMeshShader from '../shaders/terrainMesh.wgsl?raw'
 import terrainMeshLineShader from '../shaders/terrainMeshLine.wgsl?raw'
 import showMeshShader from '../shaders/show.wgsl?raw'
+
 export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     id: string
     type: 'custom' = 'custom'
@@ -88,7 +89,6 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         overlay.style.top = "0";
         overlay.style.left = "0";
         overlay.style.pointerEvents = "none"; // 不挡住地图交互
-        overlay.style.zIndex = "100"
         overlay.id = 'gpuCanvas'
         mapContainer.appendChild(overlay);
         this.gpuOverlay = overlay

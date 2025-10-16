@@ -65,6 +65,7 @@ fn fsMain(
 
     let red = vec4f(1.0, 0.0, 0.0, 1.0);
     let grey = vec4f(0.5, 0.5, 0.5, 1.0);
+
     if (value.g > 0.0) {
         return select(red, grey, value.g > 0.6);
     }
