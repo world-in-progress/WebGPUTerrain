@@ -324,10 +324,28 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         if (!this.gpuOverlay || !this.gpuDevice || !this.gpuContext || !this.terrainPipeline || !this.terrainLinePipeline || !this.showPipeline || !this.indexBuffer || !this.lineIndexBuffer || !this.terrainTexture || !this.depthTexture) return
 
         const tiles = this.tileSource.coveringTiles()
-        const validTiles = tiles.filter(tile => tile.status !== "error" && tile.currentTextureIndex !== -1)
+        const validTiles = tiles.filter(tile => (tile.status !== "error" && tile.currentTextureIndex !== -1))
         // console.log(validTiles.map(tile => { return { index: tile.currentTextureIndex, id: tile.overscaledTileID } }))
         const tileCount = validTiles.length;
-        if (tileCount === 0) return
+        if (tileCount === 0) {
+            // Clear the canvas (IMPORTANT!!)
+            const encoder = this.gpuDevice.createCommandEncoder();
+            const pass = encoder.beginRenderPass({
+                colorAttachments: [
+                    {
+                        view: this.gpuContext.getCurrentTexture().createView(),
+                        loadOp: 'clear',                
+                        clearValue: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+                        storeOp: 'store',
+                    },
+                ],
+            });
+
+            pass.end();
+
+            this.gpuDevice.queue.submit([encoder.finish()]);
+            return
+        }
 
         const commandEncoder = this.gpuDevice.createCommandEncoder()
         const terrainRenderPass = commandEncoder.beginRenderPass({
@@ -367,7 +385,8 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         const valuesPerNeighbor = 4;
         const valuesPerTile = neighborCount * valuesPerNeighbor;
         // [neighborIndex, levelDiff, edgeIndex, samplingDirIdx] arranged alternately in the sequence N, S, W, E, NW, NE, SW, SE
-        const neighborDataArray = new Int32Array(tileCount * valuesPerTile);    
+        const neighborDataArray = new Int32Array(tileCount * valuesPerTile);
+
 
         validTiles.forEach((rasterTile, i) => {
             const posMatrix = rasterTile.tilePosMatrix();
@@ -459,11 +478,11 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         terrainRenderPass.drawIndexed(this.indexCount, tileCount)
 
         // Draw line
-        terrainRenderPass.setPipeline(this.terrainLinePipeline)
-        terrainRenderPass.setBindGroup(0, this.terrainLineRenderGroup)
-        terrainRenderPass.setBindGroup(1, tileLineRenderGroup)
-        terrainRenderPass.setIndexBuffer(this.lineIndexBuffer, "uint16");
-        terrainRenderPass.drawIndexed(this.indexCount / 3 * 6, tileCount)
+        // terrainRenderPass.setPipeline(this.terrainLinePipeline)
+        // terrainRenderPass.setBindGroup(0, this.terrainLineRenderGroup)
+        // terrainRenderPass.setBindGroup(1, tileLineRenderGroup)
+        // terrainRenderPass.setIndexBuffer(this.lineIndexBuffer, "uint16");
+        // terrainRenderPass.drawIndexed(this.indexCount / 3 * 6, tileCount)
 
         terrainRenderPass.end()
 
