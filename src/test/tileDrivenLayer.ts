@@ -324,7 +324,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         if (!this.gpuOverlay || !this.gpuDevice || !this.gpuContext || !this.terrainPipeline || !this.terrainLinePipeline || !this.showPipeline || !this.indexBuffer || !this.lineIndexBuffer || !this.terrainTexture || !this.depthTexture) return
 
         const tiles = this.tileSource.coveringTiles()
-        const validTiles = tiles.filter(tile => (tile.status !== "error" && tile.currentTextureIndex !== -1))
+        const validTiles = tiles.filter(tile => (tile.currentTextureIndex !== -1))
         // console.log(validTiles.map(tile => { return { index: tile.currentTextureIndex, id: tile.overscaledTileID } }))
         const tileCount = validTiles.length;
         if (tileCount === 0) {
