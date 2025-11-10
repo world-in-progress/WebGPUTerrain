@@ -8,6 +8,7 @@ import testData from './testData'
 import terrainMeshShader from '../shaders/terrainMesh.wgsl?raw'
 import terrainMeshLineShader from '../shaders/terrainMeshLine.wgsl?raw'
 import showMeshShader from '../shaders/show.wgsl?raw'
+import testComputeShader from '../shaders/test.compute.wgsl?raw'
 
 export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     id: string
@@ -52,10 +53,27 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     private paletteTexture: GPUTexture | null = null
     private elevationRange = [-20.5389251709, 17.6541957855]
 
+    /////// TEST GPGPU ///////
+    private testBGLayout: GPUBindGroupLayout | null = null
+    private testPipeline: GPUComputePipeline | null = null
+    private stagingBuffer: GPUBuffer | null = null
+    private testBufferSize: number = 0
+
     // Key handler
-    private onKeyDown = (e: KeyboardEvent) => {
+    private onKeyDown = async (e: KeyboardEvent) => {
         if (e.key === 's') {
             this.exportTerrainTexture().catch(console.error)
+        }
+        if (e.key === 'c') {
+            await this.stagingBuffer!.mapAsync(
+                GPUMapMode.READ,
+                0, // Offset
+                this.testBufferSize // Length
+            );
+            const copyArrayBuffer = this.stagingBuffer!.getMappedRange(0, this.testBufferSize);
+            const data = copyArrayBuffer.slice();
+            this.stagingBuffer!.unmap();
+            console.log(new Float32Array(data));
         }
     }
 
@@ -315,6 +333,52 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             ]
         })
 
+
+        //////////// Test GPGPU ////////////
+        this.testBGLayout = device.createBindGroupLayout({
+            entries: [
+                {
+                    binding: 0,
+                    visibility: GPUShaderStage.COMPUTE,
+                    texture: {
+                        sampleType: "float",
+                    }
+                },
+                {
+                    binding: 1,
+                    visibility: GPUShaderStage.COMPUTE,
+                    buffer: {
+                        type: "storage"
+                    }
+                },
+                {
+                    binding: 2,
+                    visibility: GPUShaderStage.COMPUTE,
+                    buffer: {
+                        type: "storage"
+                    }
+                }
+            ]
+        });
+
+        this.testPipeline = device.createComputePipeline({
+            layout: device.createPipelineLayout({
+                bindGroupLayouts: [
+                    this.testBGLayout
+                ]
+            }),
+            compute: {
+                module: device.createShaderModule({
+                    code: testComputeShader,
+                }),
+                constants: { "0": 64 },
+                entryPoint: "main"
+            }
+        });
+
+
+
+
         this.gpuContext = context
         this.gpuDevice = device
         this.indexCount = indices.length
@@ -323,7 +387,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         window.addEventListener('keydown', this.onKeyDown)
     }
 
-    render(_: WebGL2RenderingContext, _matrix: number[]) {
+    async render(_: WebGL2RenderingContext, _matrix: number[]) {
 
         // if (!this.program || !this.vertexBuffer || !this.indexBuffer) return
         if (!this.ready) {
@@ -344,7 +408,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
                 colorAttachments: [
                     {
                         view: this.gpuContext.getCurrentTexture().createView(),
-                        loadOp: 'clear',                
+                        loadOp: 'clear',
                         clearValue: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
                         storeOp: 'store',
                     },
@@ -513,7 +577,80 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         showRenderPass.draw(4)
         showRenderPass.end()
 
+
+
+        /////////// Test GPGPU //////////
+        const BLOCK_SIZE = 64
+        const blockNumPerRow = Math.ceil(this.gpuOverlay.width / BLOCK_SIZE)
+        const blockNumPerCol = Math.ceil(this.gpuOverlay.height / BLOCK_SIZE)
+        const numBlocks = blockNumPerRow * blockNumPerCol;
+        this.testBufferSize = numBlocks * 500 * 8;
+        const verticesBuffer = this.gpuDevice.createBuffer({
+            size: this.testBufferSize,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
+        });
+
+        const verNumBuffer = this.gpuDevice.createBuffer({
+            size: numBlocks * 4,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
+        });
+
+        this.stagingBuffer = this.gpuDevice.createBuffer({
+            size: this.testBufferSize,
+            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+        });
+
+        const verNumstagingBuffer = this.gpuDevice.createBuffer({
+            size: this.testBufferSize,
+            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+        });
+
+        let testBindGroup = this.gpuDevice.createBindGroup({
+            layout: this.testBGLayout!,
+            entries: [
+                {
+                    binding: 0,
+                    resource: this.terrainTexture.createView(),
+                },
+                {
+                    binding: 1,
+                    resource: {
+                        buffer: verticesBuffer,
+                    }
+                },
+                {
+                    binding: 2,
+                    resource: {
+                        buffer: verNumBuffer,
+                    }
+                }
+            ]
+        });
+
+        let pass = commandEncoder.beginComputePass()
+        pass.setPipeline(this.testPipeline!);
+        pass.setBindGroup(0, testBindGroup);
+        pass.dispatchWorkgroups(blockNumPerRow, blockNumPerCol, 1);
+        pass.end();
+
+        commandEncoder.copyBufferToBuffer(
+            verticesBuffer, //从哪里复制
+            0, // Source offset 开始位置
+            this.stagingBuffer, //复制到哪里
+            0, // Destination offset //开始位置
+            this.testBufferSize
+        );
+
+        commandEncoder.copyBufferToBuffer(verNumBuffer, 0, verNumstagingBuffer, 0, numBlocks * 4);
+
         this.gpuDevice.queue.submit([commandEncoder.finish()])
+
+
+        await this.gpuDevice.queue.onSubmittedWorkDone();
+        // Readback the atomic counter result
+        await verNumstagingBuffer.mapAsync(GPUMapMode.READ);
+        const verNumArray = new Uint32Array(verNumstagingBuffer.getMappedRange());
+        console.log(verNumArray)
     }
 
     onRemove() {
