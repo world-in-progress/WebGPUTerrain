@@ -562,24 +562,8 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         terrainRenderPass.end()
 
 
-        const showRenderPass = commandEncoder.beginRenderPass({
-            colorAttachments: [
-                {
-                    view: this.gpuContext.getCurrentTexture().createView(),
-                    clearValue: { r: 0, g: 0, b: 0, a: 0.0 },
-                    loadOp: 'clear',
-                    storeOp: 'store'
-                }
-            ]
-        })
 
-        showRenderPass.setPipeline(this.showPipeline)
-        showRenderPass.setBindGroup(0, this.showRenderGroup)
-        showRenderPass.draw(4)
-        showRenderPass.end()
-
-
-
+        
         /////////// Test GPGPU //////////
         const BLOCK_SIZE = 64
         const blockNumPerRow = Math.ceil(this.gpuOverlay.width / BLOCK_SIZE)
@@ -652,6 +636,25 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         const verNumArray = new Uint32Array(verNumstagingBuffer.getMappedRange());
         // console.log(verNumArray)
 
+
+        ////// Show Pass /////
+        const commandEncoder2 = this.gpuDevice.createCommandEncoder()
+        const showRenderPass = commandEncoder2.beginRenderPass({
+            colorAttachments: [
+                {
+                    view: this.gpuContext.getCurrentTexture().createView(),
+                    clearValue: { r: 0, g: 0, b: 0, a: 0.0 },
+                    loadOp: 'clear',
+                    storeOp: 'store'
+                }
+            ]
+        })
+
+        showRenderPass.setPipeline(this.showPipeline)
+        showRenderPass.setBindGroup(0, this.showRenderGroup)
+        showRenderPass.draw(4)
+        showRenderPass.end()
+
         ////// Test Render //////
         const testRenderPipeline = this.gpuDevice.createRenderPipeline({
             label: 'test render pipeline',
@@ -681,7 +684,6 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             ]
         })
 
-        const commandEncoder2 = this.gpuDevice.createCommandEncoder()
         const testRenderPass = commandEncoder2.beginRenderPass({
             colorAttachments: [
                 {
