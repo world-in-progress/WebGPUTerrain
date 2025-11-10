@@ -9,6 +9,7 @@ import terrainMeshShader from '../shaders/terrainMesh.wgsl?raw'
 import terrainMeshLineShader from '../shaders/terrainMeshLine.wgsl?raw'
 import showMeshShader from '../shaders/show.wgsl?raw'
 import testComputeShader from '../shaders/test.compute.wgsl?raw'
+import testRenderShader from '../shaders/test.render.wgsl?raw'
 
 export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     id: string
@@ -601,7 +602,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         });
 
         const verNumstagingBuffer = this.gpuDevice.createBuffer({
-            size: this.testBufferSize,
+            size: numBlocks * 4,
             usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
         });
 
@@ -626,7 +627,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
                 }
             ]
         });
-
+        
         let pass = commandEncoder.beginComputePass()
         pass.setPipeline(this.testPipeline!);
         pass.setBindGroup(0, testBindGroup);
@@ -645,12 +646,58 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
 
         this.gpuDevice.queue.submit([commandEncoder.finish()])
 
-
         await this.gpuDevice.queue.onSubmittedWorkDone();
         // Readback the atomic counter result
         await verNumstagingBuffer.mapAsync(GPUMapMode.READ);
         const verNumArray = new Uint32Array(verNumstagingBuffer.getMappedRange());
-        console.log(verNumArray)
+        // console.log(verNumArray)
+
+        ////// Test Render //////
+        const testRenderPipeline = this.gpuDevice.createRenderPipeline({
+            label: 'test render pipeline',
+            layout: 'auto',
+            vertex: {
+                module: this.gpuDevice.createShaderModule({
+                    code: testRenderShader
+                }),
+                entryPoint: 'vsMain'
+            },
+            fragment: {
+                module: this.gpuDevice.createShaderModule({
+                    code: testRenderShader
+                }),
+                entryPoint: 'fsMain',
+                targets: [{ format: navigator.gpu.getPreferredCanvasFormat() }]
+            },
+            primitive: {
+                topology: 'line-strip',
+            },
+        })
+
+        const testRenderBindGroup = this.gpuDevice.createBindGroup({    
+            layout: testRenderPipeline.getBindGroupLayout(0),
+            entries: [
+                { binding: 0, resource: { buffer: verticesBuffer } },
+            ]
+        })
+
+        const commandEncoder2 = this.gpuDevice.createCommandEncoder()
+        const testRenderPass = commandEncoder2.beginRenderPass({
+            colorAttachments: [
+                {
+                    view: this.gpuContext.getCurrentTexture().createView(),
+                    loadOp: 'load',
+                    storeOp: 'store'
+                }
+            ]
+        })
+        testRenderPass.setPipeline(testRenderPipeline!)
+        testRenderPass.setBindGroup(0, testRenderBindGroup)
+        for (let i = 0; i < verNumArray.length; i++) {
+            testRenderPass.draw(verNumArray[i], 1, 0, i)
+        }
+        testRenderPass.end()
+        this.gpuDevice.queue.submit([commandEncoder2.finish()])
     }
 
     onRemove() {

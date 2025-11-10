@@ -21,7 +21,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         for (var x = startUV.x; x < endUV.x; x++) {
             let uv = vec2u(x, y);
             if (uv.y % 16 == 0) {
-                vertices[gidIndex][pointNum] = vec2f(uv);
+                vertices[gidIndex][pointNum] = vec2f(uv) * 2.0 / vec2f(textureSize) - 1.0;
                 pointNum += 1;
                 atomicAdd(&verNum[gidIndex], 1);
             }
