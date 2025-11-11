@@ -630,10 +630,11 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
 
         this.gpuDevice.queue.submit([commandEncoder.finish()])
 
-        await this.gpuDevice.queue.onSubmittedWorkDone();
-        // Readback the atomic counter result
-        await verNumstagingBuffer.mapAsync(GPUMapMode.READ);
-        const verNumArray = new Uint32Array(verNumstagingBuffer.getMappedRange());
+        // await this.gpuDevice.queue.onSubmittedWorkDone();
+        // // Readback the atomic counter result
+        // await verNumstagingBuffer.mapAsync(GPUMapMode.READ);
+        // const verNumArray = new Uint32Array(verNumstagingBuffer.getMappedRange());
+        const verNumArray = new Uint32Array();
         // console.log(verNumArray)
 
 
