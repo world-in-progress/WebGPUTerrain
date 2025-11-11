@@ -7,6 +7,7 @@ import { computeTileNeighbors, computeSamplingIndices } from '../core/tile_topol
 import testData from './testData'
 import terrainMeshShader from '../shaders/terrainMesh.wgsl?raw'
 import terrainMeshLineShader from '../shaders/terrainMeshLine.wgsl?raw'
+import MSShader from '../shaders/marchingSquares.wgsl?raw'
 import showMeshShader from '../shaders/show.wgsl?raw'
 import testComputeShader from '../shaders/test.compute.wgsl?raw'
 import testRenderShader from '../shaders/test.render.wgsl?raw'
@@ -34,6 +35,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     // GPU pipeline
     private terrainPipeline: GPURenderPipeline | null = null
     private terrainLinePipeline: GPURenderPipeline | null = null
+    private MSPipeline: GPURenderPipeline | null = null
     private showPipeline: GPURenderPipeline | null = null
 
     // GPU buffer
@@ -44,6 +46,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     // GPU bind group
     private terrainMeshRenderGroup: GPUBindGroup | null = null
     private terrainLineRenderGroup: GPUBindGroup | null = null
+    private MSRenderGroup: GPUBindGroup | null = null
     private showRenderGroup: GPUBindGroup | null = null
 
     // Render resources
@@ -51,8 +54,10 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     private sectorSize: number = 32
     private terrainTexture: GPUTexture | null = null
     private depthTexture: GPUTexture | null = null
+    private MSResultTexture: GPUTexture | null = null
     private paletteTexture: GPUTexture | null = null
     private elevationRange = [-20.5389251709, 17.6541957855]
+    private isoValue = -3
 
     /////// TEST GPGPU ///////
     private testBGLayout: GPUBindGroupLayout | null = null
@@ -190,6 +195,27 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             },
         })
 
+        this.MSPipeline = await device.createRenderPipelineAsync({
+            label: 'marching squares pipeline',
+            layout: 'auto',
+            vertex: {
+                module: device.createShaderModule({
+                    code: MSShader
+                }),
+                entryPoint: 'vsMain'
+            },
+            fragment: {
+                module: device.createShaderModule({
+                    code: MSShader
+                }),
+                entryPoint: 'fsMain',
+                targets: [{ format: format }]
+            },
+            primitive: {
+                topology: 'triangle-strip',
+            }
+        })
+
         this.showPipeline = await device.createRenderPipelineAsync({
             label: 'show pipeline',
             layout: 'auto',
@@ -264,12 +290,19 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
         })
 
+        const MSParamsBuffer = device.createBuffer({
+            label: 'marching squares params buffer',
+            size: 4,
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+        })
+
         device.queue.writeBuffer(uvBuffer, 0, positionArray)
         device.queue.writeBuffer(tileSizeBuffer, 0, tileSizeArray)
         device.queue.writeBuffer(sectorSizeBuffer, 0, sectorSizeArray)
         device.queue.writeBuffer(this.indexBuffer, 0, indexArray)
         device.queue.writeBuffer(this.lineIndexBuffer, 0, lineIndexArray)
         device.queue.writeBuffer(this.elevationRangeBuffer, 0, elevationRangeArray)
+        device.queue.writeBuffer(MSParamsBuffer, 0, new Float32Array([this.isoValue]))
 
         // Prepare other render resources
         this.terrainTexture = device.createTexture({
@@ -283,6 +316,13 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             format: "depth24plus",
             usage: GPUTextureUsage.RENDER_ATTACHMENT,
         });
+
+        this.MSResultTexture = device.createTexture({
+            label: 'marching squares result texture',
+            size: [this.gpuOverlay.width, this.gpuOverlay.height],
+            format: "rgba8unorm",
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+        })
 
         const paletteBitmap = await loadImage('/images/palette.png')
 
@@ -321,6 +361,14 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
                 { binding: 2, resource: { buffer: sectorSizeBuffer } },
                 { binding: 3, resource: this.tileSource.textureAtlas.createView() },
                 { binding: 4, resource: this.tileSource.textureAtlas2.createView() }
+            ]
+        })
+
+        this.MSRenderGroup = device.createBindGroup({
+            layout: this.MSPipeline.getBindGroupLayout(0),
+            entries: [
+                { binding: 0, resource: this.terrainTexture.createView() },
+                { binding: 1, resource: { buffer: MSParamsBuffer } },
             ]
         })
 
@@ -396,7 +444,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             return
         }
 
-        if (!this.gpuOverlay || !this.gpuDevice || !this.gpuContext || !this.terrainPipeline || !this.terrainLinePipeline || !this.showPipeline || !this.indexBuffer || !this.lineIndexBuffer || !this.terrainTexture || !this.depthTexture) return
+        if (!this.gpuOverlay || !this.gpuDevice || !this.gpuContext || !this.terrainPipeline || !this.terrainLinePipeline || !this.showPipeline || !this.indexBuffer || !this.lineIndexBuffer || !this.terrainTexture || !this.depthTexture || !this.MSPipeline) return
 
         const tiles = this.tileSource.coveringTiles()
         const validTiles = tiles.filter(tile => (tile.currentTextureIndex !== -1))
@@ -542,7 +590,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         });
 
         ////
-        // Render pass
+        // Render pass 1 —— Terrain pass
         ////
 
         // Draw triangle
@@ -562,9 +610,28 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         terrainRenderPass.end()
 
 
+        ////
+        // Render pass 2 —— Marching sqaures pass
+        ////
+        const MSRenderPass = commandEncoder.beginRenderPass({
+            colorAttachments: [
+                {
+                    view: this.gpuContext.getCurrentTexture().createView(),
+                    clearValue: { r: 0, g: 0, b: 0, a: 0.0 },
+                    loadOp: 'clear',
+                    storeOp: 'store'
+                }
+            ]
+        })
 
+        MSRenderPass.setPipeline(this.MSPipeline)
+        MSRenderPass.setBindGroup(0, this.MSRenderGroup)
+        MSRenderPass.draw(4)
+        MSRenderPass.end()
+        
         
         /////////// Test GPGPU //////////
+        /*
         const BLOCK_SIZE = 64
         const blockNumPerRow = Math.ceil(this.gpuOverlay.width / BLOCK_SIZE)
         const blockNumPerCol = Math.ceil(this.gpuOverlay.height / BLOCK_SIZE)
@@ -628,19 +695,10 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
 
         commandEncoder.copyBufferToBuffer(verNumBuffer, 0, verNumstagingBuffer, 0, numBlocks * 4);
 
-        this.gpuDevice.queue.submit([commandEncoder.finish()])
-
-        // await this.gpuDevice.queue.onSubmittedWorkDone();
-        // // Readback the atomic counter result
-        // await verNumstagingBuffer.mapAsync(GPUMapMode.READ);
-        // const verNumArray = new Uint32Array(verNumstagingBuffer.getMappedRange());
         const verNumArray = new Uint32Array();
-        // console.log(verNumArray)
-
 
         ////// Show Pass /////
-        const commandEncoder2 = this.gpuDevice.createCommandEncoder()
-        const showRenderPass = commandEncoder2.beginRenderPass({
+        const showRenderPass = commandEncoder.beginRenderPass({
             colorAttachments: [
                 {
                     view: this.gpuContext.getCurrentTexture().createView(),
@@ -685,7 +743,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             ]
         })
 
-        const testRenderPass = commandEncoder2.beginRenderPass({
+        const testRenderPass = commandEncoder.beginRenderPass({
             colorAttachments: [
                 {
                     view: this.gpuContext.getCurrentTexture().createView(),
@@ -700,7 +758,8 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             testRenderPass.draw(verNumArray[i], 1, 0, i)
         }
         testRenderPass.end()
-        this.gpuDevice.queue.submit([commandEncoder2.finish()])
+        */
+        this.gpuDevice.queue.submit([commandEncoder.finish()])
     }
 
     onRemove() {
