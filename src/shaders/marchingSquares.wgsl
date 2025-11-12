@@ -49,7 +49,7 @@ fn computeCaseAtCell(cellX: i32, cellY: i32) -> u32 {
 }
 
 @fragment
-fn fsMain(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4f {
+fn fsMain(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<u32> {
     // 目标渲染纹理的尺寸应为 (cellsW, cellsH)
     // 直接用像素坐标作为 cell 索引
     let cx = i32(fragCoord.x);
@@ -57,6 +57,6 @@ fn fsMain(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4f {
 
     // 注意：某些实现会在边界外也调用 fragment，视口/裁剪应保证范围
     let caseVal: u32 = computeCaseAtCell(cx, cy);
-    return vec4f(f32(caseVal), 0.5, 0.5, 1.0);
+    return vec4(caseVal, 0u, 0u, 1u);
 }
 

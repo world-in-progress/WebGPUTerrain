@@ -8,9 +8,11 @@ import testData from './testData'
 import terrainMeshShader from '../shaders/terrainMesh.wgsl?raw'
 import terrainMeshLineShader from '../shaders/terrainMeshLine.wgsl?raw'
 import MSShader from '../shaders/marchingSquares.wgsl?raw'
+import CTComputeShader from '../shaders/contourTracing.compute.wgsl?raw'
 import showMeshShader from '../shaders/show.wgsl?raw'
 import testComputeShader from '../shaders/test.compute.wgsl?raw'
 import testRenderShader from '../shaders/test.render.wgsl?raw'
+import { Const } from 'three/tsl'
 
 export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     id: string
@@ -36,17 +38,23 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     private terrainPipeline: GPURenderPipeline | null = null
     private terrainLinePipeline: GPURenderPipeline | null = null
     private MSPipeline: GPURenderPipeline | null = null
+    private CTPipeline: GPUComputePipeline | null = null
     private showPipeline: GPURenderPipeline | null = null
 
     // GPU buffer
     private indexBuffer: GPUBuffer | null = null
     private lineIndexBuffer: GPUBuffer | null = null
     private elevationRangeBuffer: GPUBuffer | null = null
+    private contourSegmentsBuffer: GPUBuffer | null = null
+    private contourMetaBuffer: GPUBuffer | null = null
+    private contourSegmentsStagingBuffer: GPUBuffer | null = null
+    private contourMetaStagingBuffer: GPUBuffer | null = null
 
     // GPU bind group
     private terrainMeshRenderGroup: GPUBindGroup | null = null
     private terrainLineRenderGroup: GPUBindGroup | null = null
     private MSRenderGroup: GPUBindGroup | null = null
+    private CTComputeGroup: GPUBindGroup | null = null
     private showRenderGroup: GPUBindGroup | null = null
 
     // Render resources
@@ -58,6 +66,12 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     private paletteTexture: GPUTexture | null = null
     private elevationRange = [-20.5389251709, 17.6541957855]
     private isoValue = -3
+
+    // Block property
+    private blockSize: number = 0
+    private blockNumPerRow: number = 0
+    private blockNumPerCol: number = 0
+    private numBlocks: number = 0
 
     /////// TEST GPGPU ///////
     private testBGLayout: GPUBindGroupLayout | null = null
@@ -71,14 +85,15 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             this.exportTerrainTexture().catch(console.error)
         }
         if (e.key === 'c') {
-            await this.stagingBuffer!.mapAsync(
+            await this.contourSegmentsStagingBuffer!.mapAsync(
                 GPUMapMode.READ,
                 0, // Offset
-                this.testBufferSize // Length
+                this.numBlocks * 500 * 8 // Length
             );
-            const copyArrayBuffer = this.stagingBuffer!.getMappedRange(0, this.testBufferSize);
+            const copyArrayBuffer =
+                this.contourSegmentsStagingBuffer!.getMappedRange(0, this.numBlocks * 500 * 8);
             const data = copyArrayBuffer.slice();
-            this.stagingBuffer!.unmap();
+            this.contourSegmentsStagingBuffer!.unmap();
             console.log(new Float32Array(data));
         }
     }
@@ -209,10 +224,22 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
                     code: MSShader
                 }),
                 entryPoint: 'fsMain',
-                targets: [{ format: format }]
+                targets: [{ format: 'rgba16uint' }]
             },
             primitive: {
                 topology: 'triangle-strip',
+            }
+        })
+
+        this.CTPipeline = await device.createComputePipelineAsync({
+            label: 'contour tracing pipeline',
+            layout: 'auto',
+            compute: {
+                module: device.createShaderModule({
+                    code: CTComputeShader,
+                }),
+                constants: { "0": 64 },
+                entryPoint: "main"
             }
         })
 
@@ -296,6 +323,37 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
         })
 
+        // Contour tracing buffer
+        // TODO: filter the empty blocks?
+        this.blockSize = 256
+        this.blockNumPerRow = Math.ceil(this.gpuOverlay.width / this.blockSize)
+        this.blockNumPerCol = Math.ceil(this.gpuOverlay.height / this.blockSize)
+        this.numBlocks = this.blockNumPerRow * this.blockNumPerCol;
+
+        const contourSegmentsBufferSize = this.numBlocks * 500 * 8;
+
+        this.contourSegmentsBuffer = device.createBuffer({
+            label: 'contour segments vertices buffer',
+            size: contourSegmentsBufferSize,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
+        });
+
+        this.contourMetaBuffer = device.createBuffer({
+            label: 'contour meta buffer',
+            size: this.numBlocks * 21 * 4,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
+        });
+
+        this.contourSegmentsStagingBuffer = device.createBuffer({
+            size: contourSegmentsBufferSize,
+            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+        });
+
+        this.contourMetaStagingBuffer = device.createBuffer({
+            size: this.numBlocks * 21 * 4,
+            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+        });
+
         device.queue.writeBuffer(uvBuffer, 0, positionArray)
         device.queue.writeBuffer(tileSizeBuffer, 0, tileSizeArray)
         device.queue.writeBuffer(sectorSizeBuffer, 0, sectorSizeArray)
@@ -320,7 +378,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         this.MSResultTexture = device.createTexture({
             label: 'marching squares result texture',
             size: [this.gpuOverlay.width, this.gpuOverlay.height],
-            format: "rgba8unorm",
+            format: "rgba16uint",
             usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
         })
 
@@ -369,6 +427,28 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             entries: [
                 { binding: 0, resource: this.terrainTexture.createView() },
                 { binding: 1, resource: { buffer: MSParamsBuffer } },
+            ]
+        })
+
+        this.CTComputeGroup = device.createBindGroup({
+            layout: this.CTPipeline.getBindGroupLayout(0),
+            entries: [
+                {
+                    binding: 0,
+                    resource: this.MSResultTexture.createView(),
+                },
+                {
+                    binding: 1,
+                    resource: {
+                        buffer: this.contourSegmentsBuffer,
+                    }
+                },
+                {
+                    binding: 2,
+                    resource: {
+                        buffer: this.contourMetaBuffer,
+                    }
+                }
             ]
         })
 
@@ -444,7 +524,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             return
         }
 
-        if (!this.gpuOverlay || !this.gpuDevice || !this.gpuContext || !this.terrainPipeline || !this.terrainLinePipeline || !this.showPipeline || !this.indexBuffer || !this.lineIndexBuffer || !this.terrainTexture || !this.depthTexture || !this.MSPipeline) return
+        if (!this.gpuOverlay || !this.gpuDevice || !this.gpuContext || !this.terrainPipeline || !this.terrainLinePipeline || !this.showPipeline || !this.indexBuffer || !this.lineIndexBuffer || !this.terrainTexture || !this.depthTexture || !this.MSPipeline || !this.MSResultTexture || !this.CTPipeline || !this.CTComputeGroup) return
 
         const tiles = this.tileSource.coveringTiles()
         const validTiles = tiles.filter(tile => (tile.currentTextureIndex !== -1))
@@ -616,7 +696,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         const MSRenderPass = commandEncoder.beginRenderPass({
             colorAttachments: [
                 {
-                    view: this.gpuContext.getCurrentTexture().createView(),
+                    view: this.MSResultTexture.createView(),
                     clearValue: { r: 0, g: 0, b: 0, a: 0.0 },
                     loadOp: 'clear',
                     storeOp: 'store'
@@ -628,74 +708,23 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         MSRenderPass.setBindGroup(0, this.MSRenderGroup)
         MSRenderPass.draw(4)
         MSRenderPass.end()
-        
-        
-        /////////// Test GPGPU //////////
-        /*
-        const BLOCK_SIZE = 64
-        const blockNumPerRow = Math.ceil(this.gpuOverlay.width / BLOCK_SIZE)
-        const blockNumPerCol = Math.ceil(this.gpuOverlay.height / BLOCK_SIZE)
-        const numBlocks = blockNumPerRow * blockNumPerCol;
-        this.testBufferSize = numBlocks * 500 * 8;
-        const verticesBuffer = this.gpuDevice.createBuffer({
-            size: this.testBufferSize,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
-        });
 
-        const verNumBuffer = this.gpuDevice.createBuffer({
-            size: numBlocks * 4,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
-        });
-
-        this.stagingBuffer = this.gpuDevice.createBuffer({
-            size: this.testBufferSize,
-            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-        });
-
-        const verNumstagingBuffer = this.gpuDevice.createBuffer({
-            size: numBlocks * 4,
-            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-        });
-
-        let testBindGroup = this.gpuDevice.createBindGroup({
-            layout: this.testBGLayout!,
-            entries: [
-                {
-                    binding: 0,
-                    resource: this.terrainTexture.createView(),
-                },
-                {
-                    binding: 1,
-                    resource: {
-                        buffer: verticesBuffer,
-                    }
-                },
-                {
-                    binding: 2,
-                    resource: {
-                        buffer: verNumBuffer,
-                    }
-                }
-            ]
-        });
-        
-        let pass = commandEncoder.beginComputePass()
-        pass.setPipeline(this.testPipeline!);
-        pass.setBindGroup(0, testBindGroup);
-        pass.dispatchWorkgroups(blockNumPerRow, blockNumPerCol, 1);
-        pass.end();
+        ////
+        // Compute pass —— Block-wise contour tracing pass
+        ////
+        const CTComputePass = commandEncoder.beginComputePass()
+        CTComputePass.setPipeline(this.CTPipeline);
+        CTComputePass.setBindGroup(0, this.CTComputeGroup);
+        CTComputePass.dispatchWorkgroups(this.blockNumPerRow, this.blockNumPerCol, 1);
+        CTComputePass.end();
 
         commandEncoder.copyBufferToBuffer(
-            verticesBuffer, //从哪里复制
+            this.contourSegmentsBuffer!, //从哪里复制
             0, // Source offset 开始位置
-            this.stagingBuffer, //复制到哪里
+            this.contourSegmentsStagingBuffer!, //复制到哪里
             0, // Destination offset //开始位置
-            this.testBufferSize
+            this.numBlocks * 500 * 8
         );
-
-        commandEncoder.copyBufferToBuffer(verNumBuffer, 0, verNumstagingBuffer, 0, numBlocks * 4);
-
-        const verNumArray = new Uint32Array();
 
         ////// Show Pass /////
         const showRenderPass = commandEncoder.beginRenderPass({
@@ -715,51 +744,52 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         showRenderPass.end()
 
         ////// Test Render //////
-        const testRenderPipeline = this.gpuDevice.createRenderPipeline({
-            label: 'test render pipeline',
-            layout: 'auto',
-            vertex: {
-                module: this.gpuDevice.createShaderModule({
-                    code: testRenderShader
-                }),
-                entryPoint: 'vsMain'
-            },
-            fragment: {
-                module: this.gpuDevice.createShaderModule({
-                    code: testRenderShader
-                }),
-                entryPoint: 'fsMain',
-                targets: [{ format: navigator.gpu.getPreferredCanvasFormat() }]
-            },
-            primitive: {
-                topology: 'line-strip',
-            },
-        })
+        // const testRenderPipeline = this.gpuDevice.createRenderPipeline({
+        //     label: 'test render pipeline',
+        //     layout: 'auto',
+        //     vertex: {
+        //         module: this.gpuDevice.createShaderModule({
+        //             code: testRenderShader
+        //         }),
+        //         entryPoint: 'vsMain'
+        //     },
+        //     fragment: {
+        //         module: this.gpuDevice.createShaderModule({
+        //             code: testRenderShader
+        //         }),
+        //         entryPoint: 'fsMain',
+        //         targets: [{ format: navigator.gpu.getPreferredCanvasFormat() }]
+        //     },
+        //     primitive: {
+        //         topology: 'line-strip',
+        //     },
+        // })
 
-        const testRenderBindGroup = this.gpuDevice.createBindGroup({    
-            layout: testRenderPipeline.getBindGroupLayout(0),
-            entries: [
-                { binding: 0, resource: { buffer: verticesBuffer } },
-            ]
-        })
+        // const testRenderBindGroup = this.gpuDevice.createBindGroup({    
+        //     layout: testRenderPipeline.getBindGroupLayout(0),
+        //     entries: [
+        //         { binding: 0, resource: { buffer: verticesBuffer } },
+        //     ]
+        // })
 
-        const testRenderPass = commandEncoder.beginRenderPass({
-            colorAttachments: [
-                {
-                    view: this.gpuContext.getCurrentTexture().createView(),
-                    loadOp: 'load',
-                    storeOp: 'store'
-                }
-            ]
-        })
-        testRenderPass.setPipeline(testRenderPipeline!)
-        testRenderPass.setBindGroup(0, testRenderBindGroup)
-        for (let i = 0; i < verNumArray.length; i++) {
-            testRenderPass.draw(verNumArray[i], 1, 0, i)
-        }
-        testRenderPass.end()
-        */
+        // const testRenderPass = commandEncoder.beginRenderPass({
+        //     colorAttachments: [
+        //         {
+        //             view: this.gpuContext.getCurrentTexture().createView(),
+        //             loadOp: 'load',
+        //             storeOp: 'store'
+        //         }
+        //     ]
+        // })
+        // testRenderPass.setPipeline(testRenderPipeline!)
+        // testRenderPass.setBindGroup(0, testRenderBindGroup)
+        // for (let i = 0; i < verNumArray.length; i++) {
+        //     testRenderPass.draw(verNumArray[i], 1, 0, i)
+        // }
+        // testRenderPass.end()
+        
         this.gpuDevice.queue.submit([commandEncoder.finish()])
+
     }
 
     onRemove() {

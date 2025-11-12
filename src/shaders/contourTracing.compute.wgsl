@@ -1,14 +1,15 @@
+@id(0) override BLOCK_SIZE: u32 = 64;
+
 @group(0) @binding(0)
 var caseTex: texture_2d<u32>;
 
 @group(0) @binding(1)
-var<storage, read_write> contourBuffer: array<vec2<f32>>;
+var<storage, read_write> contourBuffer: array<array<vec2f, 500>>;
 
 @group(0) @binding(2)
-var<storage, read_write> contourMeta: array<u32>; // 用于记录每条线的起止索引等
+var<storage, read_write> contourMeta: array<array<u32, 50>>; // 用于记录每条线的起止索引等
 
-@group(0) @binding(3)
-var<storage, read_write> visitedBuffer: array<u32>; // 访问位图：每像素1个u32，仅低4位有效（bit0=下, bit1=右, bit2=上, bit3=左）
+var<workgroup> visitedBuffer: array<u32, BLOCK_SIZE * BLOCK_SIZE>; // 访问位图：每像素1个u32，仅低4位有效（bit0=下, bit1=右, bit2=上, bit3=左）
 
 // 边编号：0=下，1=右，2=上，3=左
 // 每个 case 至多两对边（两条独立线段），-1 表示无效
@@ -100,18 +101,19 @@ fn edgePoint(cellX: i32, cellY: i32, e: i32) -> vec2<f32> {
 
 @compute @workgroup_size(1, 1, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    // 单线程执行，避免写冲突
-    if (gid.x != 0u || gid.y != 0u || gid.z != 0u) {
-        return;
-    }
 
     let dims = textureDimensions(caseTex);
-    let width = i32(dims.x);
-    let height = i32(dims.y);
+    let startUV = vec2i(gid.xy * BLOCK_SIZE);
+    let endUV = vec2i(min(startUV + vec2(i32(BLOCK_SIZE)), vec2i(dims)));
+
+    let gidIndex = gid.y * u32(ceil(f32(dims.x) / f32(BLOCK_SIZE))) + gid.x;
+    
+    let width = i32(endUV.x - startUV.x);   // 常规情况下等于BLOCK_SIZE, 考虑边界情况
+    let height = i32(endUV.y - startUV.y);
 
     // 清空访问位图（visitedBuffer），仅用低4位
-    for (var iy: i32 = 0; iy < height; iy = iy + 1) {
-        for (var ix: i32 = 0; ix < width; ix = ix + 1) {
+    for (var iy: i32 = 0; iy < height; iy += 1) {
+        for (var ix: i32 = 0; ix < width; ix += 1) {
             let idx: u32 = u32(iy * width + ix);
             visitedBuffer[idx] = 0u;
         }
@@ -120,10 +122,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var writeIndex: u32 = 0u;
     var numContours: u32 = 0u;
 
-    // 遍历所有 cell 以及其四条边，发现未访问的边则启动追踪
-    for (var y: i32 = 0; y < height; y = y + 1) {
-        for (var x: i32 = 0; x < width; x = x + 1) {
-            let caseVal: i32 = i32(textureLoad(caseTex, vec2<i32>(x, y), 0).r);
+    // 遍历当前block所有cell以及其四条边，发现未访问的边则启动追踪
+    for (var y: i32 = 0; y < height; y += 1) {
+        for (var x: i32 = 0; x < width; x += 1) {
+            let caseVal: i32 = i32(textureLoad(caseTex, vec2<i32>(startUV.x + x, startUV.y + y), 0).r);
             if (caseVal == 0 || caseVal == 15) {
                 continue;
             }
@@ -161,8 +163,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     if (guard > 200000) { break; }
                     guard = guard + 1;
 
-                    let p = edgePoint(cx, cy, outEdge);
-                    contourBuffer[writeIndex] = p;
+                    let p = edgePoint(startUV.x + cx, startUV.y + cy, outEdge);
+                    contourBuffer[gidIndex][writeIndex] = p;
                     writeIndex += 1u;
                     contourLen += 1u;
 
@@ -188,7 +190,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
                     cx = nx;
                     cy = ny;
-                    curCase = i32(textureLoad(caseTex, vec2<i32>(cx, cy), 0).r);
+                    curCase = i32(textureLoad(caseTex, vec2<i32>(startUV.x + cx, startUV.y + cy), 0).r);
                     if (curCase == 0 || curCase == 15) { break; }
 
                     inEdge = nextIn;
@@ -204,13 +206,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
                 // 将本条线的 (start, length) 写入 meta：从索引 1 开始，每条线两项
                 let base: u32 = 1u + numContours * 2u;
-                contourMeta[base] = contourStart;
-                contourMeta[base + 1u] = contourLen;
+                contourMeta[gidIndex][base] = contourStart;
+                contourMeta[gidIndex][base + 1u] = contourLen;
                 numContours += 1u;
             }
         }
     }
 
     // 总条数
-    contourMeta[0] = numContours;
+    contourMeta[gidIndex][0] = numContours;
 }
