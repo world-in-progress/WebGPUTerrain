@@ -9,6 +9,12 @@ struct VSOut {
 @group(1) @binding(2) var<uniform> scale : f32;
 @group(1) @binding(3) var tileTexture : texture_2d<f32>;
 
+fn nan() -> f32 {
+    let a = 0.0;
+    let b = 0.0;
+    return a / b;
+}
+
 @vertex
 fn vsMain(@builtin(vertex_index) vertexIndex : u32) -> VSOut {
 
@@ -30,12 +36,16 @@ fn vsMain(@builtin(vertex_index) vertexIndex : u32) -> VSOut {
 
     var out : VSOut;
 
-    out.position = mvp * vec4f(offsetInTile, 100.0 * height, 1.0);
+    out.position = mvp * vec4f(offsetInTile, 20 * height, 1.0);
 
     // out.position = mvp * vec4f(offsetInTile, 0.0, 1.0);
 
-    out.position.z = (out.position.z * 0.5) + 0.5;      // map z-value from [-1,1] to [0,1]
+    out.position.z = (out.position.z * 0.5) + 0.49;      // map z-value from [-1,1] to [0,1]
     out.uv = uv;
+
+    if (height < -9999.0) {
+        out.position.z = nan();
+    }
     
     return out;
 }

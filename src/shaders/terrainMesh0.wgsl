@@ -11,6 +11,12 @@ struct VSOut {
 
 const PI = 3.141592653;
 
+fn nan() -> f32 {
+    let a = 0.0;
+    let b = 0.0;
+    return a / b;
+}
+
 fn altitude2Mercator(lat : f32, alt : f32) -> f32 {
     let earthRadius = 6371008.8;
     let earthCircumference = 2.0 * PI * earthRadius;
@@ -38,12 +44,16 @@ fn vsMain(@builtin(vertex_index) vertexIndex : u32) -> VSOut {
 
     var out : VSOut;
 
-    out.position = mvp * vec4f(offsetInTile, 100.0 * height, 1.0);
+    out.position = mvp * vec4f(offsetInTile, 20.0 * height, 1.0);
 
     // out.position = mvp * vec4f(offsetInTile, 0.0, 1.0);
 
     out.h = height;
     out.position.z = (out.position.z * 0.5) + 0.5;      // map z-value from [-1,1] to [0,1]
+
+    if (height < -9999.0) {
+        out.position.z = nan();
+    }
 
     return out;
 }

@@ -65,9 +65,9 @@ fn fsMain(
     outColor =  vec4f(color, 1.0);
 
     if (value.b == 1.0) {
-        return vec4f(1.0, 0.0, 0.0, 1);
+        return vec4f(1.0, 1.0, 1.0, 1);
     } else if (value.g == 1.0) {
-        return vec4f(0.5, 0.5, 0.5, 1);
+        return vec4f(0.6, 0.6, 0.6, 1);
     }
     // if (e - floor(e) < 0.05) {
     //     outColor = vec4f(0.4, 0.4, 0.4, 0.8);

@@ -40,7 +40,7 @@ fn vsMain(
 
     var out : VSOut;
 
-    out.position = mvp * vec4f(offsetInTile, 50.0 * height, 1.0);
+    out.position = mvp * vec4f(offsetInTile, 20.0 * height, 1.0);
 
     // out.position = mvp * vec4f(offsetInTile, 0.0, 1.0);
 
