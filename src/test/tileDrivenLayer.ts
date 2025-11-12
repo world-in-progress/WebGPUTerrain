@@ -12,7 +12,6 @@ import CTComputeShader from '../shaders/contourTracing.compute.wgsl?raw'
 import showMeshShader from '../shaders/show.wgsl?raw'
 import testComputeShader from '../shaders/test.compute.wgsl?raw'
 import testRenderShader from '../shaders/test.render.wgsl?raw'
-import { Const } from 'three/tsl'
 
 export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     id: string
@@ -45,8 +44,15 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     private indexBuffer: GPUBuffer | null = null
     private lineIndexBuffer: GPUBuffer | null = null
     private elevationRangeBuffer: GPUBuffer | null = null
+    private mvpBuffer: GPUBuffer | null = null
+    private topLeftBuffer: GPUBuffer | null = null
+    private scaleBuffer: GPUBuffer | null = null
+    private textureIndexBuffer: GPUBuffer | null = null
+    private neighborDataBuffer: GPUBuffer | null = null
+
     private contourSegmentsBuffer: GPUBuffer | null = null
     private contourMetaBuffer: GPUBuffer | null = null
+    private visitedBuffer: GPUBuffer | null = null
     private contourSegmentsStagingBuffer: GPUBuffer | null = null
     private contourMetaStagingBuffer: GPUBuffer | null = null
 
@@ -68,7 +74,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     private isoValue = -3
 
     // Block property
-    private blockSize: number = 0
+    private blockSize: number = 32
     private blockNumPerRow: number = 0
     private blockNumPerCol: number = 0
     private numBlocks: number = 0
@@ -95,6 +101,17 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             const data = copyArrayBuffer.slice();
             this.contourSegmentsStagingBuffer!.unmap();
             console.log(new Float32Array(data));
+
+            await this.contourMetaStagingBuffer!.mapAsync(
+                GPUMapMode.READ,
+                0, // Offset
+                this.numBlocks * 50 * 4 // Length
+            );
+            const copyArrayBuffer2 =
+                this.contourMetaStagingBuffer!.getMappedRange(0, this.numBlocks * 50 * 4);
+            const data2 = copyArrayBuffer2.slice();
+            this.contourMetaStagingBuffer!.unmap();
+            console.log(new Uint32Array(data2));
         }
     }
 
@@ -238,7 +255,6 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
                 module: device.createShaderModule({
                     code: CTComputeShader,
                 }),
-                constants: { "0": 64 },
                 entryPoint: "main"
             }
         })
@@ -264,7 +280,9 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             }
         })
 
+        /////////////
         // Set buffer
+        /////////////
         const { positions, indices } = plane(Math.log2(this.sectorSize))
         const positionArray = new Float32Array(positions)
         const indexArray = new Uint16Array(indices)
@@ -317,6 +335,35 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
         })
 
+        // Dynamic tile render buffer
+        const maxTileCount = 128
+        this.mvpBuffer = device.createBuffer({
+            label: 'mvp buffer',
+            size: maxTileCount * 16 * 4,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+        });
+        this.topLeftBuffer = device.createBuffer({
+            label: 'top left buffer',
+            size: maxTileCount * 2 * 4,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+        });
+        this.scaleBuffer = device.createBuffer({
+            label: 'scale buffer',
+            size: maxTileCount * 1 * 4,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+        });
+        this.textureIndexBuffer = device.createBuffer({
+            label: 'texture index buffer',
+            size: maxTileCount * 1 * 4,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+        });
+        this.neighborDataBuffer = device.createBuffer({
+            label: 'neighbor data buffer',
+            size: maxTileCount * 32 * 4,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+        });
+
+        // Marching squares buffer
         const MSParamsBuffer = device.createBuffer({
             label: 'marching squares params buffer',
             size: 4,
@@ -325,7 +372,6 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
 
         // Contour tracing buffer
         // TODO: filter the empty blocks?
-        this.blockSize = 256
         this.blockNumPerRow = Math.ceil(this.gpuOverlay.width / this.blockSize)
         this.blockNumPerCol = Math.ceil(this.gpuOverlay.height / this.blockSize)
         this.numBlocks = this.blockNumPerRow * this.blockNumPerCol;
@@ -335,13 +381,19 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         this.contourSegmentsBuffer = device.createBuffer({
             label: 'contour segments vertices buffer',
             size: contourSegmentsBufferSize,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
         });
 
         this.contourMetaBuffer = device.createBuffer({
             label: 'contour meta buffer',
-            size: this.numBlocks * 21 * 4,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
+            size: this.numBlocks * 50 * 4,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
+        });
+
+        this.visitedBuffer = device.createBuffer({
+            label: 'visited buffer',
+            size: this.numBlocks * this.blockSize * this.blockSize * 4,
+            usage: GPUBufferUsage.STORAGE  | GPUBufferUsage.COPY_DST
         });
 
         this.contourSegmentsStagingBuffer = device.createBuffer({
@@ -350,7 +402,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         });
 
         this.contourMetaStagingBuffer = device.createBuffer({
-            size: this.numBlocks * 21 * 4,
+            size: this.numBlocks * 50 * 4,
             usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
         });
 
@@ -448,6 +500,12 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
                     resource: {
                         buffer: this.contourMetaBuffer,
                     }
+                },
+                {
+                    binding: 3,
+                    resource: {
+                        buffer: this.visitedBuffer,
+                    }
                 }
             ]
         })
@@ -500,7 +558,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
                 module: device.createShaderModule({
                     code: testComputeShader,
                 }),
-                constants: { "0": 64 },
+                constants: { "0": this.blockSize },
                 entryPoint: "main"
             }
         });
@@ -524,7 +582,16 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             return
         }
 
-        if (!this.gpuOverlay || !this.gpuDevice || !this.gpuContext || !this.terrainPipeline || !this.terrainLinePipeline || !this.showPipeline || !this.indexBuffer || !this.lineIndexBuffer || !this.terrainTexture || !this.depthTexture || !this.MSPipeline || !this.MSResultTexture || !this.CTPipeline || !this.CTComputeGroup) return
+        if (!this.gpuOverlay || !this.gpuDevice || !this.gpuContext
+            || !this.terrainPipeline || !this.terrainLinePipeline || !this.showPipeline
+            || !this.indexBuffer || !this.lineIndexBuffer
+            || !this.terrainTexture || !this.depthTexture
+            || !this.MSPipeline || !this.MSResultTexture
+            || !this.CTPipeline || !this.CTComputeGroup
+            || !this.mvpBuffer || !this.topLeftBuffer || !this.scaleBuffer || !this.textureIndexBuffer || !this.neighborDataBuffer
+            || !this.contourSegmentsBuffer || !this.contourMetaBuffer){
+            return
+        }
 
         const tiles = this.tileSource.coveringTiles()
         const validTiles = tiles.filter(tile => (tile.currentTextureIndex !== -1))
@@ -551,22 +618,6 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         }
 
         const commandEncoder = this.gpuDevice.createCommandEncoder()
-        const terrainRenderPass = commandEncoder.beginRenderPass({
-            colorAttachments: [
-                {
-                    view: this.terrainTexture.createView(),
-                    clearValue: { r: 0, g: 0, b: 0, a: 0.0 },
-                    loadOp: 'clear',
-                    storeOp: 'store'
-                }
-            ],
-            depthStencilAttachment: {
-                view: this.depthTexture.createView(),
-                depthClearValue: 1.0,
-                depthLoadOp: "clear",
-                depthStoreOp: "store",
-            },
-        })
 
         ////
         // Prepare dynamic bind group resource
@@ -584,11 +635,9 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         })
         const neighborData = computeTileNeighbors(tileInfo)
 
-        const neighborCount = 8;
-        const valuesPerNeighbor = 4;
-        const valuesPerTile = neighborCount * valuesPerNeighbor;
         // [neighborIndex, levelDiff, edgeIndex, samplingDirIdx] arranged alternately in the sequence N, S, W, E, NW, NE, SW, SE
-        const neighborDataArray = new Int32Array(tileCount * valuesPerTile);
+        // valuesPerTile(32) = neighborCount(8) * valuesPerNeighbor(4)
+        const neighborDataArray = new Int32Array(tileCount * 32);
 
 
         validTiles.forEach((rasterTile, i) => {
@@ -602,11 +651,11 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             textureIndexArray.set([rasterTile.currentTextureIndex], i);
 
             // Fill neighbor data array
-            const baseIndex = i * valuesPerTile;
+            const baseIndex = i * 32;
             const tileNeighborData = neighborData.get(i)!
             const samplingIndices = computeSamplingIndices(tileNeighborData)    // determine which directional texture to sample
             tileNeighborData.forEach((n, ni) => {
-                const offset = baseIndex + ni * valuesPerNeighbor;
+                const offset = baseIndex + ni * 4;
                 neighborDataArray[offset] = n.neighborIndex;
                 neighborDataArray[offset + 1] = n.levelDiff;
                 neighborDataArray[offset + 2] = n.edgeIndex;
@@ -614,58 +663,33 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             });
         });
 
-        const mvpBuffer = this.gpuDevice.createBuffer({
-            label: 'mvp buffer',
-            size: mvpArray.byteLength,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-        });
-        const topLeftBuffer = this.gpuDevice.createBuffer({
-            label: 'top left buffer',
-            size: topLeftArray.byteLength,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-        });
-        const scaleBuffer = this.gpuDevice.createBuffer({
-            label: 'scale buffer',
-            size: scaleArray.byteLength,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-        });
-        const textureIndexBuffer = this.gpuDevice.createBuffer({
-            label: 'texture index buffer',
-            size: textureIndexArray.byteLength,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-        });
-        const neighborDataBuffer = this.gpuDevice.createBuffer({
-            label: 'neighbor data buffer',
-            size: neighborDataArray.byteLength,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-        });
-
-        this.gpuDevice.queue.writeBuffer(mvpBuffer, 0, mvpArray)
-        this.gpuDevice.queue.writeBuffer(topLeftBuffer, 0, topLeftArray)
-        this.gpuDevice.queue.writeBuffer(scaleBuffer, 0, scaleArray)
-        this.gpuDevice.queue.writeBuffer(textureIndexBuffer, 0, textureIndexArray)
-        this.gpuDevice.queue.writeBuffer(neighborDataBuffer, 0, neighborDataArray)
+        this.gpuDevice.queue.writeBuffer(this.mvpBuffer, 0, mvpArray)
+        this.gpuDevice.queue.writeBuffer(this.topLeftBuffer, 0, topLeftArray)
+        this.gpuDevice.queue.writeBuffer(this.scaleBuffer, 0, scaleArray)
+        this.gpuDevice.queue.writeBuffer(this.textureIndexBuffer, 0, textureIndexArray)
+        this.gpuDevice.queue.writeBuffer(this.neighborDataBuffer, 0, neighborDataArray)
 
         // Bind tile render group
         const tileRenderGroup = this.gpuDevice.createBindGroup({
             layout: this.terrainPipeline.getBindGroupLayout(1),
             entries: [
-                { binding: 0, resource: { buffer: mvpBuffer } },
-                { binding: 1, resource: { buffer: topLeftBuffer } },
-                { binding: 2, resource: { buffer: scaleBuffer } },
-                { binding: 3, resource: { buffer: textureIndexBuffer } },
-                { binding: 4, resource: { buffer: neighborDataBuffer } },
+                { binding: 0, resource: { buffer: this.mvpBuffer } },
+                { binding: 1, resource: { buffer: this.topLeftBuffer } },
+                { binding: 2, resource: { buffer: this.scaleBuffer } },
+                { binding: 3, resource: { buffer: this.textureIndexBuffer } },
+                { binding: 4, resource: { buffer: this.neighborDataBuffer } },
             ],
         });
+        
 
         const tileLineRenderGroup = this.gpuDevice.createBindGroup({
             layout: this.terrainLinePipeline.getBindGroupLayout(1),
             entries: [
-                { binding: 0, resource: { buffer: mvpBuffer } },
-                { binding: 1, resource: { buffer: topLeftBuffer } },
-                { binding: 2, resource: { buffer: scaleBuffer } },
-                { binding: 3, resource: { buffer: textureIndexBuffer } },
-                { binding: 4, resource: { buffer: neighborDataBuffer } },
+                { binding: 0, resource: { buffer: this.mvpBuffer } },
+                { binding: 1, resource: { buffer: this.topLeftBuffer } },
+                { binding: 2, resource: { buffer: this.scaleBuffer } },
+                { binding: 3, resource: { buffer: this.textureIndexBuffer } },
+                { binding: 4, resource: { buffer: this.neighborDataBuffer } },
             ],
         });
 
@@ -673,7 +697,24 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         // Render pass 1 —— Terrain pass
         ////
 
-        // Draw triangle
+        // Draw triangle mesh
+        const terrainRenderPass = commandEncoder.beginRenderPass({
+            colorAttachments: [
+                {
+                    view: this.terrainTexture.createView(),
+                    clearValue: { r: 0, g: 0, b: 0, a: 0.0 },
+                    loadOp: 'clear',
+                    storeOp: 'store'
+                }
+            ],
+            depthStencilAttachment: {
+                view: this.depthTexture.createView(),
+                depthClearValue: 1.0,
+                depthLoadOp: "clear",
+                depthStoreOp: "store",
+            },
+        })
+
         terrainRenderPass.setPipeline(this.terrainPipeline)
         terrainRenderPass.setBindGroup(0, this.terrainMeshRenderGroup)
         terrainRenderPass.setBindGroup(1, tileRenderGroup)
@@ -719,12 +760,21 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         CTComputePass.end();
 
         commandEncoder.copyBufferToBuffer(
-            this.contourSegmentsBuffer!, //从哪里复制
+            this.contourSegmentsBuffer, //从哪里复制
             0, // Source offset 开始位置
             this.contourSegmentsStagingBuffer!, //复制到哪里
             0, // Destination offset //开始位置
             this.numBlocks * 500 * 8
         );
+
+        commandEncoder.copyBufferToBuffer(
+            this.contourMetaBuffer, //从哪里复制
+            0, // Source offset 开始位置
+            this.contourMetaStagingBuffer!, //复制到哪里
+            0, // Destination offset //开始位置
+            this.numBlocks * 50 * 4
+        );
+
 
         ////// Show Pass /////
         const showRenderPass = commandEncoder.beginRenderPass({
@@ -744,50 +794,59 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         showRenderPass.end()
 
         ////// Test Render //////
-        // const testRenderPipeline = this.gpuDevice.createRenderPipeline({
-        //     label: 'test render pipeline',
-        //     layout: 'auto',
-        //     vertex: {
-        //         module: this.gpuDevice.createShaderModule({
-        //             code: testRenderShader
-        //         }),
-        //         entryPoint: 'vsMain'
-        //     },
-        //     fragment: {
-        //         module: this.gpuDevice.createShaderModule({
-        //             code: testRenderShader
-        //         }),
-        //         entryPoint: 'fsMain',
-        //         targets: [{ format: navigator.gpu.getPreferredCanvasFormat() }]
-        //     },
-        //     primitive: {
-        //         topology: 'line-strip',
-        //     },
-        // })
+        const testRenderPipeline = this.gpuDevice.createRenderPipeline({
+            label: 'test render pipeline',
+            layout: 'auto',
+            vertex: {
+                module: this.gpuDevice.createShaderModule({
+                    code: testRenderShader
+                }),
+                entryPoint: 'vsMain'
+            },
+            fragment: {
+                module: this.gpuDevice.createShaderModule({
+                    code: testRenderShader
+                }),
+                entryPoint: 'fsMain',
+                targets: [{ format: navigator.gpu.getPreferredCanvasFormat() }]
+            },
+            primitive: {
+                topology: 'line-strip',
+            },
+        })
 
-        // const testRenderBindGroup = this.gpuDevice.createBindGroup({    
-        //     layout: testRenderPipeline.getBindGroupLayout(0),
-        //     entries: [
-        //         { binding: 0, resource: { buffer: verticesBuffer } },
-        //     ]
-        // })
+        const testRenderBindGroup = this.gpuDevice.createBindGroup({    
+            layout: testRenderPipeline.getBindGroupLayout(0),
+            entries: [
+                { binding: 0, resource: { buffer: this.contourSegmentsBuffer } },
+                { binding: 1, resource: { buffer: this.contourMetaBuffer } },
+            ]
+        })
 
-        // const testRenderPass = commandEncoder.beginRenderPass({
-        //     colorAttachments: [
-        //         {
-        //             view: this.gpuContext.getCurrentTexture().createView(),
-        //             loadOp: 'load',
-        //             storeOp: 'store'
-        //         }
-        //     ]
-        // })
-        // testRenderPass.setPipeline(testRenderPipeline!)
-        // testRenderPass.setBindGroup(0, testRenderBindGroup)
-        // for (let i = 0; i < verNumArray.length; i++) {
-        //     testRenderPass.draw(verNumArray[i], 1, 0, i)
-        // }
-        // testRenderPass.end()
+        const testRenderPass = commandEncoder.beginRenderPass({
+            colorAttachments: [
+                {
+                    view: this.gpuContext.getCurrentTexture().createView(),
+                    loadOp: 'load',
+                    storeOp: 'store'
+                }
+            ]
+        })
+        testRenderPass.setPipeline(testRenderPipeline!)
+        testRenderPass.setBindGroup(0, testRenderBindGroup)
+        for (let i = 0; i < this.numBlocks; i++) {
+            testRenderPass.draw(500, 1, 0, i)
+        }
+        testRenderPass.end()
         
+        commandEncoder.clearBuffer(this.mvpBuffer)
+        commandEncoder.clearBuffer(this.topLeftBuffer)
+        commandEncoder.clearBuffer(this.scaleBuffer)
+        commandEncoder.clearBuffer(this.textureIndexBuffer)
+        commandEncoder.clearBuffer(this.neighborDataBuffer)
+        commandEncoder.clearBuffer(this.contourSegmentsBuffer)
+        commandEncoder.clearBuffer(this.contourSegmentsStagingBuffer!)
+
         this.gpuDevice.queue.submit([commandEncoder.finish()])
 
     }

@@ -1,4 +1,4 @@
-@id(0) override BLOCK_SIZE: u32 = 64;
+const BLOCK_SIZE: u32 = 32;
 
 @group(0) @binding(0)
 var caseTex: texture_2d<u32>;
@@ -9,7 +9,8 @@ var<storage, read_write> contourBuffer: array<array<vec2f, 500>>;
 @group(0) @binding(2)
 var<storage, read_write> contourMeta: array<array<u32, 50>>; // 用于记录每条线的起止索引等
 
-var<workgroup> visitedBuffer: array<u32, BLOCK_SIZE * BLOCK_SIZE>; // 访问位图：每像素1个u32，仅低4位有效（bit0=下, bit1=右, bit2=上, bit3=左）
+@group(0) @binding(3)
+var<storage, read_write> visitedBuffer: array<array<u32, BLOCK_SIZE * BLOCK_SIZE>>; // 访问位图：每像素1个u32，仅低4位有效（bit0=下, bit1=右, bit2=上, bit3=左）
 
 // 边编号：0=下，1=右，2=上，3=左
 // 每个 case 至多两对边（两条独立线段），-1 表示无效
@@ -115,7 +116,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var iy: i32 = 0; iy < height; iy += 1) {
         for (var ix: i32 = 0; ix < width; ix += 1) {
             let idx: u32 = u32(iy * width + ix);
-            visitedBuffer[idx] = 0u;
+            visitedBuffer[gidIndex][idx] = 0u;
         }
     }
 
@@ -133,7 +134,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             for (var startEdge: i32 = 0; startEdge < 4; startEdge = startEdge + 1) {
                 if (!edgeBelongsToCase(caseVal, startEdge)) { continue; }
                 let metaIdx: u32 = u32(y * width + x);
-                let visitedMask: u32 = visitedBuffer[metaIdx];  // 低4位是像素四条边的访问标记
+                let visitedMask: u32 = visitedBuffer[gidIndex][metaIdx];  // 低4位是像素四条边的访问标记
                 // 把第startEdge位设为1，如0100，然后与visitedMask按位与运算，判断startEdge是否已访问
                 if ((visitedMask & (1u << u32(startEdge))) != 0u) { continue; }
 
@@ -160,20 +161,22 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
                 var guard: i32 = 0;
                 loop {
-                    if (guard > 200000) { break; }
+                    // if (guard > 200000) { break; }
                     guard = guard + 1;
 
                     let p = edgePoint(startUV.x + cx, startUV.y + cy, outEdge);
-                    contourBuffer[gidIndex][writeIndex] = p;
+                    var normalizedP = p * 2.0 / vec2f(dims) - 1.0;
+                    normalizedP.y = -normalizedP.y;
+                    contourBuffer[gidIndex][writeIndex] = normalizedP;
                     writeIndex += 1u;
                     contourLen += 1u;
 
                     // 标记当前 cell 的 in/out 边访问
                     let cellIdx: u32 = u32(cy * width + cx);
-                    var m: u32 = visitedBuffer[cellIdx];
+                    var m: u32 = visitedBuffer[gidIndex][cellIdx];
                     m = m | (1u << u32(inEdge));
                     m = m | (1u << u32(outEdge));
-                    visitedBuffer[cellIdx] = m;
+                    visitedBuffer[gidIndex][cellIdx] = m;
 
                     // 前进到相邻 cell
                     var nx: i32 = cx;
