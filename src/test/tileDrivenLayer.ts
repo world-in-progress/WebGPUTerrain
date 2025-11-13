@@ -160,7 +160,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             depthStencil: {
                 format: "depth24plus",
                 depthWriteEnabled: true,
-                depthCompare: "always",
+                depthCompare: "less",
             },
         })
 

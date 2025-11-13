@@ -63,11 +63,11 @@ fn fsMain(
     let alpha = clamp(-value.r, 0.0, 1.0);
     outColor = vec4f(color * alpha, alpha);
 
-    let red = vec4f(1.0, 0.0, 0.0, 1.0);
-    let grey = vec4f(0.5, 0.5, 0.5, 1.0);
+    let red = vec4f(0.6, 1.0, 0.6, 1.0);
+    let blue = vec4f(0.3, 0.5, 1.0, 1.0);
 
     if (value.g > 0.0) {
-        return select(red, grey, value.g > 0.6);
+        return select(red, blue, value.g > 0.6);
     }
     
     return outColor;

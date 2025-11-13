@@ -23,7 +23,7 @@ document.body.appendChild(container)
 mapboxgl.accessToken = 'pk.eyJ1IjoieWNzb2t1IiwiYSI6ImNrenozdWdodDAza3EzY3BtdHh4cm5pangifQ.ZigfygDi2bK4HXY1pWh-wg'
 
 const map = new mapboxgl.Map({
-    style: 'mapbox://styles/mapbox/satellite-streets-v12',
+    style: 'mapbox://styles/mapbox/dark-v10',
     center: [-78, 33.9],
     projection: 'mercator',
     container: 'map',
