@@ -52,6 +52,13 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     private paletteTexture: GPUTexture | null = null
     private elevationRange = [-20.5389251709, 17.6541957855]
 
+    // Key handler
+    private onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 's') {
+            this.exportTerrainTexture().catch(console.error)
+        }
+    }
+
     // TextLayer resources
     constructor(id: string, tileManager: TileManager) {
         this.id = id
@@ -249,7 +256,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         this.terrainTexture = device.createTexture({
             size: [this.gpuOverlay.width, this.gpuOverlay.height],
             format: "rgba16float",
-            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
         })
 
         this.depthTexture = device.createTexture({
@@ -311,6 +318,9 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         this.gpuContext = context
         this.gpuDevice = device
         this.indexCount = indices.length
+
+        // Keyboard export binding
+        window.addEventListener('keydown', this.onKeyDown)
     }
 
     render(_: WebGL2RenderingContext, _matrix: number[]) {
@@ -351,7 +361,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         const terrainRenderPass = commandEncoder.beginRenderPass({
             colorAttachments: [
                 {
-                    view: this.terrainTexture,
+                    view: this.terrainTexture.createView(),
                     clearValue: { r: 0, g: 0, b: 0, a: 0.0 },
                     loadOp: 'clear',
                     storeOp: 'store'
@@ -504,6 +514,73 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         showRenderPass.end()
 
         this.gpuDevice.queue.submit([commandEncoder.finish()])
+    }
+
+    onRemove() {
+        window.removeEventListener('keydown', this.onKeyDown)
+    }
+
+    private async exportTerrainTexture() {
+        try {
+            if (!this.gpuDevice || !this.terrainTexture || !this.gpuOverlay) return
+
+            const device = this.gpuDevice
+            const width = this.gpuOverlay.width
+            const height = this.gpuOverlay.height
+
+            const bytesPerPixel = 8 // RGBA16F => 4 channels * 2 bytes
+            const unpaddedBytesPerRow = width * bytesPerPixel
+            const paddedBytesPerRow = Math.ceil(unpaddedBytesPerRow / 256) * 256
+            const bufferSize = paddedBytesPerRow * height
+
+            const readBuffer = device.createBuffer({
+                label: 'terrain readback buffer',
+                size: bufferSize,
+                usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+            })
+
+            const encoder = device.createCommandEncoder()
+            encoder.copyTextureToBuffer(
+                { texture: this.terrainTexture },
+                { buffer: readBuffer, bytesPerRow: paddedBytesPerRow, rowsPerImage: height },
+                { width, height, depthOrArrayLayers: 1 },
+            )
+            device.queue.submit([encoder.finish()])
+
+            await readBuffer.mapAsync(GPUMapMode.READ)
+            const mapped = readBuffer.getMappedRange()
+
+            // 去除每行 256 字节对齐填充，并仅导出 R 通道（单通道 16F）
+            // 源纹理为 RGBA16F：每像素 8 字节（R:2, G:2, B:2, A:2），R 通道在每像素偏移 0..1
+            const src = new Uint8Array(mapped)
+            const outRowBytes = width * 2 // 单通道 half-float
+            const out = new Uint8Array(outRowBytes * height)
+            for (let y = 0; y < height; y++) {
+                const rowSrcBase = y * paddedBytesPerRow
+                const rowDstBase = y * outRowBytes
+                for (let x = 0; x < width; x++) {
+                    const srcPixelBase = rowSrcBase + x * bytesPerPixel
+                    const dstPixelBase = rowDstBase + x * 2
+                    // 拷贝 R 通道的两个字节（half-float，小端）
+                    out[dstPixelBase] = src[srcPixelBase]
+                    out[dstPixelBase + 1] = src[srcPixelBase + 1]
+                }
+            }
+            console.log(out)
+            readBuffer.unmap()
+
+            const blob = new Blob([out.buffer], { type: 'application/octet-stream' })
+            const url = URL.createObjectURL(blob)
+            const a = document.createElement('a')
+            a.href = url
+            a.download = `terrain_r16f_${width}x${height}.raw`
+            document.body.appendChild(a)
+            a.click()
+            a.remove()
+            setTimeout(() => URL.revokeObjectURL(url), 1000)
+        } catch (err) {
+            console.error('Export terrainTexture failed:', err)
+        }
     }
 }
 
