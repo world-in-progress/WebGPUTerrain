@@ -1,4 +1,4 @@
-const BLOCK_SIZE: u32 = 32;
+const BLOCK_SIZE: u32 = 16;
 
 @group(0) @binding(0)
 var caseTex: texture_2d<u32>;
@@ -20,16 +20,16 @@ const pairA : array<vec2<i32>, 16> = array<vec2<i32>, 16>(
     vec2<i32>(0, 1),   // 2: 下<->右
     vec2<i32>(3, 1),   // 3: 左<->右
     vec2<i32>(2, 1),   // 4: 上<->右
-    vec2<i32>(0, 3),   // 5: 下<->左（第一段）
+    vec2<i32>(0, 1),   // 5: 下<->左（第一段）
     vec2<i32>(0, 2),   // 6: 下<->上
     vec2<i32>(3, 2),   // 7: 左<->上
     vec2<i32>(3, 2),   // 8: 左<->上
     vec2<i32>(0, 2),   // 9: 下<->上
-    vec2<i32>(0, 1),   // 10: 下<->右（第一段）
-    vec2<i32>(0, 1),   // 11: 下<->右
-    vec2<i32>(2, 3),   // 12: 上<->左
-    vec2<i32>(2, 1),   // 13: 上<->右
-    vec2<i32>(3, 1),   // 14: 左<->右
+    vec2<i32>(3, 0),   // 10: 下<->右（第一段）
+    vec2<i32>(2, 1),   // 11: 下<->右
+    vec2<i32>(1, 3),   // 12: 上<->左
+    vec2<i32>(0, 1),   // 13: 上<->右
+    vec2<i32>(3, 0),   // 14: 左<->右
     vec2<i32>(-1, -1)  // 15
 );
 
@@ -39,12 +39,12 @@ const pairB : array<vec2<i32>, 16> = array<vec2<i32>, 16>(
     vec2<i32>(-1, -1), // 2
     vec2<i32>(-1, -1), // 3
     vec2<i32>(-1, -1), // 4
-    vec2<i32>(2, 1),   // 5: 上<->右（第二段）
+    vec2<i32>(2, 3),   // 5: 上<->右（第二段）
     vec2<i32>(-1, -1), // 6
     vec2<i32>(-1, -1), // 7
     vec2<i32>(-1, -1), // 8
     vec2<i32>(-1, -1), // 9
-    vec2<i32>(3, 2),   // 10: 左<->上（第二段）
+    vec2<i32>(1, 2),   // 10: 左<->上（第二段）
     vec2<i32>(-1, -1), // 11
     vec2<i32>(-1, -1), // 12
     vec2<i32>(-1, -1), // 13
@@ -100,7 +100,7 @@ fn edgePoint(cellX: i32, cellY: i32, e: i32) -> vec2<f32> {
 }
 
 
-@compute @workgroup_size(1, 1, 1)
+@compute @workgroup_size(128)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let dims = textureDimensions(caseTex);

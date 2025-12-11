@@ -49,52 +49,53 @@ export default class TileManager implements CustomLayerInterface {
         const device = await adapter.requestDevice({
             requiredLimits: {
                 maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize
-            }
-        })
+            },
+            requiredFeatures: ['chromium-experimental-timestamp-query-inside-passes', 'timestamp-query'],
+        } as GPUDeviceDescriptor)
 
         ezstore.set('gpuDevice', device)
-    }
+}
 
-    render(_: WebGL2RenderingContext, __: Array<number>) {
-        this.sharingVPMatrix = getMatrices(this._map.transform).projMatrix
-        this.coveringTiles = this._picker.coveringTile({
-            minzoom: 0,
-            maxzoom: 22,
-            renderWorldCopies: true,
-            isDEMTile: false,
-            roundZoom: true,
-        })
-        // console.log('coveringTiles', this.coveringTiles)
-        const extendTiles = this._picker.extendTileCover(this.coveringTiles)
-        // console.log('extendTiles', extendTiles)
+render(_: WebGL2RenderingContext, __: Array<number>) {
+    this.sharingVPMatrix = getMatrices(this._map.transform).projMatrix
+    this.coveringTiles = this._picker.coveringTile({
+        minzoom: 0,
+        maxzoom: 22,
+        renderWorldCopies: true,
+        isDEMTile: false,
+        roundZoom: true,
+    })
+    // console.log('coveringTiles', this.coveringTiles)
+    const extendTiles = this._picker.extendTileCover(this.coveringTiles)
+    // console.log('extendTiles', extendTiles)
 
-        this.debugLayer?.updateTileBounds(this.coveringTiles)
+    this.debugLayer?.updateTileBounds(this.coveringTiles)
 
-        for (let tileSource of this.tileSouces.values()) {
-            for (let overscaledTileID of this.coveringTiles) {
-                tileSource.loadTile(overscaledTileID)
-            }
-            for (let extTileID of extendTiles) {
-                tileSource.loadTile(extTileID)
-            }
+    for (let tileSource of this.tileSouces.values()) {
+        for (let overscaledTileID of this.coveringTiles) {
+            tileSource.loadTile(overscaledTileID)
+        }
+        for (let extTileID of extendTiles) {
+            tileSource.loadTile(extTileID)
         }
     }
+}
 
-    addSource(sourceDesc: TileSourceType) {
-        const tileSource = new TileSource(sourceDesc)
-        tileSource._tileManager = this
-        this.tileSouces.set(tileSource.id, tileSource)
-    }
+addSource(sourceDesc: TileSourceType) {
+    const tileSource = new TileSource(sourceDesc)
+    tileSource._tileManager = this
+    this.tileSouces.set(tileSource.id, tileSource)
+}
 
-    removeSource(sourceId: string) {
-        const tileSource = this.tileSouces.get(sourceId)
-        if (!tileSource) return
+removeSource(sourceId: string) {
+    const tileSource = this.tileSouces.get(sourceId)
+    if (!tileSource) return
 
-        tileSource.remove()
-        this.tileSouces.delete(sourceId)
-    }
+    tileSource.remove()
+    this.tileSouces.delete(sourceId)
+}
 
-    getSource(sourceId: string): TileSource | undefined {
-        return this.tileSouces.get(sourceId)
-    }
+getSource(sourceId: string): TileSource | undefined {
+    return this.tileSouces.get(sourceId)
+}
 }

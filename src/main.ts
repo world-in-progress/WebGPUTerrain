@@ -17,7 +17,7 @@ document.body.appendChild(mapDiv)
 const container = document.createElement('div')
 container.style.position = 'fixed'
 container.style.top = '20px'
-container.style.left = '20px'
+container.style.left = '100px'
 document.body.appendChild(container)
 
 mapboxgl.accessToken = 'pk.eyJ1IjoieWNzb2t1IiwiYSI6ImNrenozdWdodDAza3EzY3BtdHh4cm5pangifQ.ZigfygDi2bK4HXY1pWh-wg'
