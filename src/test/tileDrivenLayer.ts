@@ -1,13 +1,9 @@
-import { mat4 } from 'gl-matrix'
 import TileManager from '../core/tile_manager'
 import TileSource from '../core/tile_source'
 import ezstore from '../core/store'
-import plane from '../util/plane'
-import { computeTileNeighbors, computeSamplingIndices } from '../core/tile_topology'
 import testData from './testData'
 import { TimingHelper, NoTimingHelper } from '../util/timingHelper'
-import terrainMeshShader from '../shaders/terrainMesh.wgsl?raw'
-import terrainMeshLineShader from '../shaders/terrainMeshLine.wgsl?raw'
+
 import MSShader from '../shaders/marchingSquares.wgsl?raw'
 import CTComputeShader from '../shaders/contourTracing.compute.wgsl?raw'
 import showMeshShader from '../shaders/show.wgsl?raw'
@@ -17,6 +13,8 @@ import testBlockRenderShader from '../shaders/testBlock.render.wgsl?raw'
 import testMSRenderShader from '../shaders/testMS.render.wgsl?raw'
 import blockFilterShader from '../shaders/blockFilter.compute.wgsl?raw'
 import prepareIndirectShader from '../shaders/prepareIndirect.compute.wgsl?raw'
+
+import { TerrainRenderer } from '../renderer/terrain'
 
 export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     id: string
@@ -29,6 +27,8 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     tileManager: TileManager
     tileSource: TileSource
 
+    private terrainRenderer!: TerrainRenderer
+
     ////
     // WebGPU resources
     ////
@@ -39,8 +39,8 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     private gpuDevice: GPUDevice | null = null
 
     // GPU pipeline
-    private terrainPipeline: GPURenderPipeline | null = null
-    private terrainLinePipeline: GPURenderPipeline | null = null
+
+
     private MSPipeline: GPURenderPipeline | null = null
     private CTPipeline: GPUComputePipeline | null = null
     private showPipeline: GPURenderPipeline | null = null
@@ -50,14 +50,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     private prepareIndirectPipeline: GPUComputePipeline | null = null
 
     // GPU buffer
-    private indexBuffer: GPUBuffer | null = null
-    private lineIndexBuffer: GPUBuffer | null = null
-    private elevationRangeBuffer: GPUBuffer | null = null
-    private mvpBuffer: GPUBuffer | null = null
-    private topLeftBuffer: GPUBuffer | null = null
-    private scaleBuffer: GPUBuffer | null = null
-    private textureIndexBuffer: GPUBuffer | null = null
-    private neighborDataBuffer: GPUBuffer | null = null
+
     private blockParamsBuffer: GPUBuffer | null = null
 
     private contourSegmentsBuffer: GPUBuffer | null = null
@@ -74,8 +67,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     private contourMetaStagingBuffer: GPUBuffer | null = null
 
     // GPU bind group
-    private terrainMeshRenderGroup: GPUBindGroup | null = null
-    private terrainLineRenderGroup: GPUBindGroup | null = null
+
     private MSRenderGroup: GPUBindGroup | null = null
     private CTComputeGroup: GPUBindGroup | null = null
     private showRenderGroup: GPUBindGroup | null = null
@@ -86,13 +78,9 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
 
 
     // Render resources
-    private indexCount: number = 0
-    private sectorSize: number = 32
-    private terrainTexture: GPUTexture | null = null
-    private depthTexture: GPUTexture | null = null
+    private elevationRange = [-20.5389251709, 17.6541957855]
     private MSResultTexture: GPUTexture | null = null
     private paletteTexture: GPUTexture | null = null
-    private elevationRange = [-20.5389251709, 17.6541957855]
     private isoValue = -3
 
     // Block property
@@ -113,7 +101,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     // Key handler
     private onKeyDown = async (e: KeyboardEvent) => {
         if (e.key === 's') {
-            this.exportTerrainTexture().catch(console.error)
+            // this.exportTerrainTexture().catch(console.error)
         }
         if (e.key === 'c') {
             await this.contourSegmentsStagingBuffer!.mapAsync(
@@ -227,59 +215,22 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             alphaMode: 'premultiplied'  // 开启alpha混合
         })
 
+        const terrainTexture = device.createTexture({
+            size: [this.gpuOverlay.width, this.gpuOverlay.height],
+            format: "rgba16float",
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+        })
+
+        const depthTexture = device.createTexture({
+            size: [this.gpuOverlay.width, this.gpuOverlay.height],
+            format: "depth24plus",
+            usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        });
+
+        this.terrainRenderer = TerrainRenderer.create(device, terrainTexture, depthTexture, this.tileSource, this.tileManager)
+
+
         // Set pipeline
-        this.terrainPipeline = await device.createRenderPipelineAsync({
-            label: 'terrain mesh pipeline',
-            layout: 'auto',
-            vertex: {
-                module: device.createShaderModule({
-                    code: terrainMeshShader
-                }),
-                entryPoint: 'vsMain'
-            },
-            fragment: {
-                module: device.createShaderModule({
-                    code: terrainMeshShader
-                }),
-                entryPoint: 'fsMain',
-                targets: [{ format: 'rgba16float' }]
-            },
-            primitive: {
-                topology: 'triangle-list',
-            },
-            depthStencil: {
-                format: "depth24plus",
-                depthWriteEnabled: true,
-                depthCompare: "less",
-            },
-        })
-
-        this.terrainLinePipeline = await device.createRenderPipelineAsync({
-            label: 'terrain line pipeline',
-            layout: 'auto',
-            vertex: {
-                module: device.createShaderModule({
-                    code: terrainMeshLineShader
-                }),
-                entryPoint: 'vsMain'
-            },
-            fragment: {
-                module: device.createShaderModule({
-                    code: terrainMeshLineShader
-                }),
-                entryPoint: 'fsMain',
-                targets: [{ format: 'rgba16float' }]
-            },
-            primitive: {
-                topology: 'line-list',
-            },
-            depthStencil: {
-                format: "depth24plus",
-                depthWriteEnabled: true,
-                depthCompare: "always",
-            },
-        })
-
         this.MSPipeline = await device.createRenderPipelineAsync({
             label: 'marching squares pipeline',
             layout: 'auto',
@@ -393,58 +344,16 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         /////////////
         // Set buffer
         /////////////
-        const { positions, indices } = plane(Math.log2(this.sectorSize))
-        const positionArray = new Float32Array(positions)
-        const indexArray = new Uint16Array(indices)
         const elevationRangeArray = new Float32Array(this.elevationRange)
-        const tileSizeArray = new Uint32Array([this.tileSource.tileSize])
-        const sectorSizeArray = new Uint32Array([this.sectorSize])
-        const blockSizeArray = new Uint32Array([this.blockSize])
 
-        const lineIndices = [];
-        for (let i = 0; i < indices.length; i += 3) {
-            const i0 = indices[i];
-            const i1 = indices[i + 1];
-            const i2 = indices[i + 2];
-            lineIndices.push(i0, i1, i1, i2, i2, i0);
-        }
-        const lineIndexArray = new Uint16Array(lineIndices)
-
-        const uvBuffer = device.createBuffer({
-            label: 'uv buffer',
-            size: positionArray.byteLength,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-        })
-
-        const tileSizeBuffer = device.createBuffer({
-            label: 'tile size buffer',
-            size: tileSizeArray.byteLength,
-            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-        })
-
-        const sectorSizeBuffer = device.createBuffer({
-            label: 'sector size buffer',
-            size: sectorSizeArray.byteLength,
-            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-        })
-
-        this.indexBuffer = device.createBuffer({
-            label: 'index buffer',
-            size: indexArray.byteLength,
-            usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-        });
-
-        this.lineIndexBuffer = device.createBuffer({
-            label: 'line index buffer',
-            size: lineIndexArray.byteLength,
-            usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-        });
-
-        this.elevationRangeBuffer = device.createBuffer({
+        const elevationRangeBuffer = device.createBuffer({
             label: 'elevation range buffer',
             size: elevationRangeArray.byteLength,
             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
         })
+
+        const blockSizeArray = new Uint32Array([this.blockSize])
+
 
         this.blockParamsBuffer = device.createBuffer({
             label: 'block params buffer',
@@ -452,33 +361,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
         })
 
-        // Dynamic tile render buffer
-        const maxTileCount = 128
-        this.mvpBuffer = device.createBuffer({
-            label: 'mvp buffer',
-            size: maxTileCount * 16 * 4,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-        });
-        this.topLeftBuffer = device.createBuffer({
-            label: 'top left buffer',
-            size: maxTileCount * 2 * 4,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-        });
-        this.scaleBuffer = device.createBuffer({
-            label: 'scale buffer',
-            size: maxTileCount * 1 * 4,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-        });
-        this.textureIndexBuffer = device.createBuffer({
-            label: 'texture index buffer',
-            size: maxTileCount * 1 * 4,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-        });
-        this.neighborDataBuffer = device.createBuffer({
-            label: 'neighbor data buffer',
-            size: maxTileCount * 32 * 4,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-        });
+
 
         // Marching squares buffer
         this.blockNumPerRow = Math.ceil(this.gpuOverlay.width / this.blockSize)
@@ -560,28 +443,12 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
         });
 
-        device.queue.writeBuffer(uvBuffer, 0, positionArray)
-        device.queue.writeBuffer(tileSizeBuffer, 0, tileSizeArray)
-        device.queue.writeBuffer(sectorSizeBuffer, 0, sectorSizeArray)
+        device.queue.writeBuffer(elevationRangeBuffer, 0, elevationRangeArray)
         device.queue.writeBuffer(this.blockParamsBuffer, 0, blockSizeArray)
-        device.queue.writeBuffer(this.indexBuffer, 0, indexArray)
-        device.queue.writeBuffer(this.lineIndexBuffer, 0, lineIndexArray)
-        device.queue.writeBuffer(this.elevationRangeBuffer, 0, elevationRangeArray)
         device.queue.writeBuffer(isoParamsBuffer, 0, new Float32Array([this.isoValue]))
         device.queue.writeBuffer(blockInfoBuffer, 0, new Uint32Array([this.blockSize, this.blockNumPerRow]))
 
         // Prepare other render resources
-        this.terrainTexture = device.createTexture({
-            size: [this.gpuOverlay.width, this.gpuOverlay.height],
-            format: "rgba16float",
-            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
-        })
-
-        this.depthTexture = device.createTexture({
-            size: [this.gpuOverlay.width, this.gpuOverlay.height],
-            format: "depth24plus",
-            usage: GPUTextureUsage.RENDER_ATTACHMENT,
-        });
 
         this.MSResultTexture = device.createTexture({
             label: 'marching squares result texture',
@@ -608,32 +475,11 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         );
 
         // Set bind groups
-        this.terrainMeshRenderGroup = device.createBindGroup({
-            layout: this.terrainPipeline.getBindGroupLayout(0),
-            entries: [
-                { binding: 0, resource: { buffer: uvBuffer } },
-                { binding: 1, resource: { buffer: tileSizeBuffer } },
-                { binding: 2, resource: { buffer: sectorSizeBuffer } },
-                { binding: 3, resource: this.tileSource.textureAtlas.createView() },
-                { binding: 4, resource: this.tileSource.textureAtlas2.createView() }
-            ]
-        })
-
-        this.terrainLineRenderGroup = device.createBindGroup({
-            layout: this.terrainLinePipeline.getBindGroupLayout(0),
-            entries: [
-                { binding: 0, resource: { buffer: uvBuffer } },
-                { binding: 1, resource: { buffer: tileSizeBuffer } },
-                { binding: 2, resource: { buffer: sectorSizeBuffer } },
-                { binding: 3, resource: this.tileSource.textureAtlas.createView() },
-                { binding: 4, resource: this.tileSource.textureAtlas2.createView() }
-            ]
-        })
 
         this.MSRenderGroup = device.createBindGroup({
             layout: this.MSPipeline.getBindGroupLayout(0),
             entries: [
-                { binding: 0, resource: this.terrainTexture.createView() },
+                { binding: 0, resource: terrainTexture.createView() },
                 { binding: 1, resource: { buffer: isoParamsBuffer } },
                 { binding: 2, resource: { buffer: this.validBlockIndexBuffer } },
                 { binding: 3, resource: { buffer: blockInfoBuffer } },
@@ -678,9 +524,9 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             layout: this.showPipeline.getBindGroupLayout(0),
             entries: [
                 { binding: 0, resource: device.createSampler({ minFilter: 'linear', magFilter: 'linear' }) },
-                { binding: 1, resource: this.terrainTexture.createView() },
+                { binding: 1, resource: terrainTexture.createView() },
                 { binding: 2, resource: this.paletteTexture.createView() },
-                { binding: 3, resource: { buffer: this.elevationRangeBuffer } }
+                { binding: 3, resource: { buffer: elevationRangeBuffer } }
             ]
         })
 
@@ -832,7 +678,6 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
 
         this.gpuContext = context
         this.gpuDevice = device
-        this.indexCount = indices.length
 
         // Keyboard export binding
         window.addEventListener('keydown', this.onKeyDown)
@@ -847,12 +692,9 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         }
 
         if (!this.gpuOverlay || !this.gpuDevice || !this.gpuContext
-            || !this.terrainPipeline || !this.terrainLinePipeline || !this.showPipeline
-            || !this.indexBuffer || !this.lineIndexBuffer
-            || !this.terrainTexture || !this.depthTexture
+            || !this.showPipeline
             || !this.MSPipeline || !this.MSResultTexture
             || !this.CTPipeline || !this.CTComputeGroup
-            || !this.mvpBuffer || !this.topLeftBuffer || !this.scaleBuffer || !this.textureIndexBuffer || !this.neighborDataBuffer
             || !this.contourSegmentsBuffer || !this.contourMetaBuffer
             || !this.timingHelper || !this.noTimingHelper
             || !this.testMSPipeline || !this.testMSRenderGroup
@@ -864,11 +706,9 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             return
         }
 
-        const tiles = this.tileSource.coveringTiles()
-        const validTiles = tiles.filter(tile => (tile.currentTextureIndex !== -1))
-        // console.log(validTiles.map(tile => { return { index: tile.currentTextureIndex, id: tile.overscaledTileID } }))
-        const tileCount = validTiles.length;
-        if (tileCount === 0) {
+        const hasTile = this.terrainRenderer.render()
+
+        if (!hasTile) {
             // Clear the canvas (IMPORTANT!!)
             const encoder = this.gpuDevice.createCommandEncoder();
             const pass = encoder.beginRenderPass({
@@ -881,130 +721,13 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
                     },
                 ],
             });
-
             pass.end();
-
             this.gpuDevice.queue.submit([encoder.finish()]);
+
             return
         }
 
         const commandEncoder = this.gpuDevice.createCommandEncoder()
-
-        ////
-        // Prepare dynamic bind group resource
-        ////
-
-        const mvpArray = new Float32Array(tileCount * 16);
-        const topLeftArray = new Float32Array(tileCount * 2);
-        const scaleArray = new Float32Array(tileCount);
-        const textureIndexArray = new Uint32Array(tileCount);
-
-        // Prepare neighbor data
-        const tileInfo = validTiles.map(tile => {
-            let { x, y, z } = tile.overscaledTileID.canonical
-            return { key: tile.overscaledTileID.canonical.key, x, y, z }
-        })
-        const neighborData = computeTileNeighbors(tileInfo)
-
-        // [neighborIndex, levelDiff, edgeIndex, samplingDirIdx] arranged alternately in the sequence N, S, W, E, NW, NE, SW, SE
-        // valuesPerTile(32) = neighborCount(8) * valuesPerNeighbor(4)
-        const neighborDataArray = new Int32Array(tileCount * 32);
-
-
-        validTiles.forEach((rasterTile, i) => {
-            const posMatrix = rasterTile.tilePosMatrix();
-            const tMVP = mat4.create();
-            mat4.multiply(tMVP, this.tileManager.sharingVPMatrix, posMatrix);
-
-            mvpArray.set(tMVP, i * 16);
-            topLeftArray.set(rasterTile.u_topLeft, i * 2);
-            scaleArray.set([rasterTile.u_scale], i);
-            textureIndexArray.set([rasterTile.currentTextureIndex], i);
-
-            // Fill neighbor data array
-            const baseIndex = i * 32;
-            const tileNeighborData = neighborData.get(i)!
-            const samplingIndices = computeSamplingIndices(tileNeighborData)    // determine which directional texture to sample
-            tileNeighborData.forEach((n, ni) => {
-                const offset = baseIndex + ni * 4;
-                neighborDataArray[offset] = n.neighborIndex;
-                neighborDataArray[offset + 1] = n.levelDiff;
-                neighborDataArray[offset + 2] = n.edgeIndex;
-                neighborDataArray[offset + 3] = samplingIndices[ni];
-            });
-        });
-
-        this.gpuDevice.queue.writeBuffer(this.mvpBuffer, 0, mvpArray)
-        this.gpuDevice.queue.writeBuffer(this.topLeftBuffer, 0, topLeftArray)
-        this.gpuDevice.queue.writeBuffer(this.scaleBuffer, 0, scaleArray)
-        this.gpuDevice.queue.writeBuffer(this.textureIndexBuffer, 0, textureIndexArray)
-        this.gpuDevice.queue.writeBuffer(this.neighborDataBuffer, 0, neighborDataArray)
-
-        // 清空 block 索引标记缓冲，供 marching squares 标记有效 block
-        commandEncoder.clearBuffer(this.blockIndexBuffer)
-        commandEncoder.clearBuffer(this.validBlockIndexBuffer!)
-
-        // Bind tile render group
-        const tileRenderGroup = this.gpuDevice.createBindGroup({
-            layout: this.terrainPipeline.getBindGroupLayout(1),
-            entries: [
-                { binding: 0, resource: { buffer: this.mvpBuffer } },
-                { binding: 1, resource: { buffer: this.topLeftBuffer } },
-                { binding: 2, resource: { buffer: this.scaleBuffer } },
-                { binding: 3, resource: { buffer: this.textureIndexBuffer } },
-                { binding: 4, resource: { buffer: this.neighborDataBuffer } },
-            ],
-        });
-
-
-        const tileLineRenderGroup = this.gpuDevice.createBindGroup({
-            layout: this.terrainLinePipeline.getBindGroupLayout(1),
-            entries: [
-                { binding: 0, resource: { buffer: this.mvpBuffer } },
-                { binding: 1, resource: { buffer: this.topLeftBuffer } },
-                { binding: 2, resource: { buffer: this.scaleBuffer } },
-                { binding: 3, resource: { buffer: this.textureIndexBuffer } },
-                { binding: 4, resource: { buffer: this.neighborDataBuffer } },
-            ],
-        });
-
-        ////
-        // Render pass 1 —— Terrain pass(2000us)
-        ////
-
-        // Draw triangle mesh
-        const terrainRenderPass = this.noTimingHelper.beginRenderPass(commandEncoder, {
-            colorAttachments: [
-                {
-                    view: this.terrainTexture.createView(),
-                    clearValue: { r: 0, g: 0, b: 0, a: 0.0 },
-                    loadOp: 'clear',
-                    storeOp: 'store'
-                }
-            ],
-            depthStencilAttachment: {
-                view: this.depthTexture.createView(),
-                depthClearValue: 1.0,
-                depthLoadOp: "clear",
-                depthStoreOp: "store",
-            },
-        })
-
-        terrainRenderPass.setPipeline(this.terrainPipeline)
-        terrainRenderPass.setBindGroup(0, this.terrainMeshRenderGroup)
-        terrainRenderPass.setBindGroup(1, tileRenderGroup)
-        terrainRenderPass.setIndexBuffer(this.indexBuffer, "uint16");
-        terrainRenderPass.drawIndexed(this.indexCount, tileCount)
-
-        // Draw line
-        // terrainRenderPass.setPipeline(this.terrainLinePipeline)
-        // terrainRenderPass.setBindGroup(0, this.terrainLineRenderGroup)
-        // terrainRenderPass.setBindGroup(1, tileLineRenderGroup)
-        // terrainRenderPass.setIndexBuffer(this.lineIndexBuffer, "uint16");
-        // terrainRenderPass.drawIndexed(this.indexCount / 3 * 6, tileCount)
-
-        terrainRenderPass.end()
-
 
         ////
         // Render pass 2 —— Marching sqaures pass(1500us)
@@ -1189,13 +912,11 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         }
 
         // 清理 buffers
-        commandEncoder.clearBuffer(this.mvpBuffer)
-        commandEncoder.clearBuffer(this.topLeftBuffer)
-        commandEncoder.clearBuffer(this.scaleBuffer)
-        commandEncoder.clearBuffer(this.textureIndexBuffer)
-        commandEncoder.clearBuffer(this.neighborDataBuffer)
         commandEncoder.clearBuffer(this.contourSegmentsBuffer)
         commandEncoder.clearBuffer(this.contourSegmentsStagingBuffer!)
+        commandEncoder.clearBuffer(this.blockIndexBuffer)
+        commandEncoder.clearBuffer(this.validBlockIndexBuffer!)
+        
 
         // 提交所有命令
         this.gpuDevice.queue.submit([commandEncoder.finish()])
@@ -1209,68 +930,68 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         window.removeEventListener('keydown', this.onKeyDown)
     }
 
-    private async exportTerrainTexture() {
-        try {
-            if (!this.gpuDevice || !this.terrainTexture || !this.gpuOverlay) return
+    // private async exportTerrainTexture() {
+    //     try {
+    //         if (!this.gpuDevice || !this.terrainTexture || !this.gpuOverlay) return
 
-            const device = this.gpuDevice
-            const width = this.gpuOverlay.width
-            const height = this.gpuOverlay.height
+    //         const device = this.gpuDevice
+    //         const width = this.gpuOverlay.width
+    //         const height = this.gpuOverlay.height
 
-            const bytesPerPixel = 8 // RGBA16F => 4 channels * 2 bytes
-            const unpaddedBytesPerRow = width * bytesPerPixel
-            const paddedBytesPerRow = Math.ceil(unpaddedBytesPerRow / 256) * 256
-            const bufferSize = paddedBytesPerRow * height
+    //         const bytesPerPixel = 8 // RGBA16F => 4 channels * 2 bytes
+    //         const unpaddedBytesPerRow = width * bytesPerPixel
+    //         const paddedBytesPerRow = Math.ceil(unpaddedBytesPerRow / 256) * 256
+    //         const bufferSize = paddedBytesPerRow * height
 
-            const readBuffer = device.createBuffer({
-                label: 'terrain readback buffer',
-                size: bufferSize,
-                usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-            })
+    //         const readBuffer = device.createBuffer({
+    //             label: 'terrain readback buffer',
+    //             size: bufferSize,
+    //             usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    //         })
 
-            const encoder = device.createCommandEncoder()
-            encoder.copyTextureToBuffer(
-                { texture: this.terrainTexture },
-                { buffer: readBuffer, bytesPerRow: paddedBytesPerRow, rowsPerImage: height },
-                { width, height, depthOrArrayLayers: 1 },
-            )
-            device.queue.submit([encoder.finish()])
+    //         const encoder = device.createCommandEncoder()
+    //         encoder.copyTextureToBuffer(
+    //             { texture: this.terrainTexture },
+    //             { buffer: readBuffer, bytesPerRow: paddedBytesPerRow, rowsPerImage: height },
+    //             { width, height, depthOrArrayLayers: 1 },
+    //         )
+    //         device.queue.submit([encoder.finish()])
 
-            await readBuffer.mapAsync(GPUMapMode.READ)
-            const mapped = readBuffer.getMappedRange()
+    //         await readBuffer.mapAsync(GPUMapMode.READ)
+    //         const mapped = readBuffer.getMappedRange()
 
-            // 去除每行 256 字节对齐填充，并仅导出 R 通道（单通道 16F）
-            // 源纹理为 RGBA16F：每像素 8 字节（R:2, G:2, B:2, A:2），R 通道在每像素偏移 0..1
-            const src = new Uint8Array(mapped)
-            const outRowBytes = width * 2 // 单通道 half-float
-            const out = new Uint8Array(outRowBytes * height)
-            for (let y = 0; y < height; y++) {
-                const rowSrcBase = y * paddedBytesPerRow
-                const rowDstBase = y * outRowBytes
-                for (let x = 0; x < width; x++) {
-                    const srcPixelBase = rowSrcBase + x * bytesPerPixel
-                    const dstPixelBase = rowDstBase + x * 2
-                    // 拷贝 R 通道的两个字节（half-float，小端）
-                    out[dstPixelBase] = src[srcPixelBase]
-                    out[dstPixelBase + 1] = src[srcPixelBase + 1]
-                }
-            }
-            console.log(out)
-            readBuffer.unmap()
+    //         // 去除每行 256 字节对齐填充，并仅导出 R 通道（单通道 16F）
+    //         // 源纹理为 RGBA16F：每像素 8 字节（R:2, G:2, B:2, A:2），R 通道在每像素偏移 0..1
+    //         const src = new Uint8Array(mapped)
+    //         const outRowBytes = width * 2 // 单通道 half-float
+    //         const out = new Uint8Array(outRowBytes * height)
+    //         for (let y = 0; y < height; y++) {
+    //             const rowSrcBase = y * paddedBytesPerRow
+    //             const rowDstBase = y * outRowBytes
+    //             for (let x = 0; x < width; x++) {
+    //                 const srcPixelBase = rowSrcBase + x * bytesPerPixel
+    //                 const dstPixelBase = rowDstBase + x * 2
+    //                 // 拷贝 R 通道的两个字节（half-float，小端）
+    //                 out[dstPixelBase] = src[srcPixelBase]
+    //                 out[dstPixelBase + 1] = src[srcPixelBase + 1]
+    //             }
+    //         }
+    //         console.log(out)
+    //         readBuffer.unmap()
 
-            const blob = new Blob([out.buffer], { type: 'application/octet-stream' })
-            const url = URL.createObjectURL(blob)
-            const a = document.createElement('a')
-            a.href = url
-            a.download = `terrain_r16f_${width}x${height}.raw`
-            document.body.appendChild(a)
-            a.click()
-            a.remove()
-            setTimeout(() => URL.revokeObjectURL(url), 1000)
-        } catch (err) {
-            console.error('Export terrainTexture failed:', err)
-        }
-    }
+    //         const blob = new Blob([out.buffer], { type: 'application/octet-stream' })
+    //         const url = URL.createObjectURL(blob)
+    //         const a = document.createElement('a')
+    //         a.href = url
+    //         a.download = `terrain_r16f_${width}x${height}.raw`
+    //         document.body.appendChild(a)
+    //         a.click()
+    //         a.remove()
+    //         setTimeout(() => URL.revokeObjectURL(url), 1000)
+    //     } catch (err) {
+    //         console.error('Export terrainTexture failed:', err)
+    //     }
+    // }
 }
 
 function debounce<T extends (...args: any) => any>(fn: T, delay: number) {
@@ -1296,22 +1017,5 @@ async function loadImage(url: string) {
     } catch (error) {
         console.error(`Error loading image (url: ${url})`, error)
         throw error
-    }
-}
-
-function test() {
-    const sample = testData.map(tile => {
-        return {
-            key: tile.index,
-            z: tile.id.canonical.z,
-            x: tile.id.canonical.x,
-            y: tile.id.canonical.y
-        }
-    })
-    const out = computeTileNeighbors(sample);
-    let count = 0;
-    for (const t of sample) {
-        const list = out.get(t.key)!;
-        console.log(count++, t.key, list)
     }
 }
