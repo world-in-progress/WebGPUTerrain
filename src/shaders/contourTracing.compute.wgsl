@@ -1,4 +1,4 @@
-const BLOCK_SIZE: u32 = 16;
+const BLOCK_SIZE: u32 = 32;
 
 @group(0) @binding(0)
 var caseTex: texture_2d<u32>;
