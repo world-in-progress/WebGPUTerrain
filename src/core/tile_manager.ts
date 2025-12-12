@@ -50,7 +50,7 @@ export default class TileManager implements CustomLayerInterface {
             requiredLimits: {
                 maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize
             },
-            requiredFeatures: ['chromium-experimental-timestamp-query-inside-passes', 'timestamp-query'],
+            requiredFeatures: ['timestamp-query'],
         } as GPUDeviceDescriptor)
 
         ezstore.set('gpuDevice', device)
