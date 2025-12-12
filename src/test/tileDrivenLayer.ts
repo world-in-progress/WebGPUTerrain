@@ -1009,85 +1009,85 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         ////
         // Render pass 2 —— Marching sqaures pass(1500us)
         ////
-        const MSRenderPass = this.noTimingHelper.beginRenderPass(commandEncoder, {
-            colorAttachments: [
-                {
-                    view: this.MSResultTexture.createView(),
-                    clearValue: { r: 0, g: 0, b: 0, a: 0.0 },
-                    loadOp: 'clear',
-                    storeOp: 'store'
-                }
-            ]
-        })
+        // const MSRenderPass = this.noTimingHelper.beginRenderPass(commandEncoder, {
+        //     colorAttachments: [
+        //         {
+        //             view: this.MSResultTexture.createView(),
+        //             clearValue: { r: 0, g: 0, b: 0, a: 0.0 },
+        //             loadOp: 'clear',
+        //             storeOp: 'store'
+        //         }
+        //     ]
+        // })
 
-        MSRenderPass.setPipeline(this.MSPipeline)
-        MSRenderPass.setBindGroup(0, this.MSRenderGroup)
-        MSRenderPass.draw(4)
-        MSRenderPass.end()
+        // MSRenderPass.setPipeline(this.MSPipeline)
+        // MSRenderPass.setBindGroup(0, this.MSRenderGroup)
+        // MSRenderPass.draw(4)
+        // MSRenderPass.end()
 
         ////
         // Compute pass 1 —— Block filter: 提取包含等高线的 block(70us)
         ////
         // 初始化计数器为 0，清空索引 buffer
-        this.gpuDevice.queue.writeBuffer(this.blockCountBuffer, 0, new Uint32Array([0]))
-        commandEncoder.clearBuffer(this.blockIndexBuffer)
+        // this.gpuDevice.queue.writeBuffer(this.blockCountBuffer, 0, new Uint32Array([0]))
+        // commandEncoder.clearBuffer(this.blockIndexBuffer)
 
-        const blockFilterPass = this.noTimingHelper.beginComputePass(commandEncoder)
-        blockFilterPass.setPipeline(this.blockFilterPipeline)
-        blockFilterPass.setBindGroup(0, this.blockFilterComputeGroup)
-        blockFilterPass.dispatchWorkgroups(this.blockNumPerRow, this.blockNumPerCol, 1)
-        blockFilterPass.end()
+        // const blockFilterPass = this.noTimingHelper.beginComputePass(commandEncoder)
+        // blockFilterPass.setPipeline(this.blockFilterPipeline)
+        // blockFilterPass.setBindGroup(0, this.blockFilterComputeGroup)
+        // blockFilterPass.dispatchWorkgroups(this.blockNumPerRow, this.blockNumPerCol, 1)
+        // blockFilterPass.end()
 
-        commandEncoder.copyBufferToBuffer(
-            this.blockIndexBuffer,
-            0,
-            this.blockIndexStagingBuffer!,
-            0,
-            this.numBlocks * 4
-        )
+        // commandEncoder.copyBufferToBuffer(
+        //     this.blockIndexBuffer,
+        //     0,
+        //     this.blockIndexStagingBuffer!,
+        //     0,
+        //     this.numBlocks * 4
+        // )
 
         ////
         // Compute pass 2 —— Prepare indirect: 将 blockCount 复制到 workgroupDimensions(8us)
         ////
-        const prepareIndirectPass = this.noTimingHelper.beginComputePass(commandEncoder)
-        prepareIndirectPass.setPipeline(this.prepareIndirectPipeline)
-        prepareIndirectPass.setBindGroup(0, this.prepareIndirectComputeGroup)
-        prepareIndirectPass.dispatchWorkgroups(1, 1, 1)
-        prepareIndirectPass.end()
+        // const prepareIndirectPass = this.noTimingHelper.beginComputePass(commandEncoder)
+        // prepareIndirectPass.setPipeline(this.prepareIndirectPipeline)
+        // prepareIndirectPass.setBindGroup(0, this.prepareIndirectComputeGroup)
+        // prepareIndirectPass.dispatchWorkgroups(1, 1, 1)
+        // prepareIndirectPass.end()
 
-        commandEncoder.copyBufferToBuffer(
-            this.workgroupDimensionsBuffer,
-            0,
-            this.workgroupDimensionsStagingBuffer!,
-            0,
-            12
-        )
+        // commandEncoder.copyBufferToBuffer(
+        //     this.workgroupDimensionsBuffer,
+        //     0,
+        //     this.workgroupDimensionsStagingBuffer!,
+        //     0,
+        //     12
+        // )
 
         ////
         // Compute pass 3 —— Block-wise contour tracing pass(7000us 压缩到 1200us)
         ////
-        const CTComputePass = this.timingHelper.beginComputePass(commandEncoder)
-        CTComputePass.setPipeline(this.CTPipeline)
-        CTComputePass.setBindGroup(0, this.CTComputeGroup)
-        CTComputePass.dispatchWorkgroupsIndirect(this.workgroupDimensionsBuffer, 0)
-        CTComputePass.end()
+        // const CTComputePass = this.timingHelper.beginComputePass(commandEncoder)
+        // CTComputePass.setPipeline(this.CTPipeline)
+        // CTComputePass.setBindGroup(0, this.CTComputeGroup)
+        // CTComputePass.dispatchWorkgroupsIndirect(this.workgroupDimensionsBuffer, 0)
+        // CTComputePass.end()
 
-        // 复制结果到 staging buffers
-        commandEncoder.copyBufferToBuffer(
-            this.contourSegmentsBuffer,
-            0,
-            this.contourSegmentsStagingBuffer!,
-            0,
-            this.numBlocks * 500 * 8
-        )
+        // // 复制结果到 staging buffers
+        // commandEncoder.copyBufferToBuffer(
+        //     this.contourSegmentsBuffer,
+        //     0,
+        //     this.contourSegmentsStagingBuffer!,
+        //     0,
+        //     this.numBlocks * 500 * 8
+        // )
 
-        commandEncoder.copyBufferToBuffer(
-            this.contourMetaBuffer,
-            0,
-            this.contourMetaStagingBuffer!,
-            0,
-            this.numBlocks * 50 * 4
-        )
+        // commandEncoder.copyBufferToBuffer(
+        //     this.contourMetaBuffer,
+        //     0,
+        //     this.contourMetaStagingBuffer!,
+        //     0,
+        //     this.numBlocks * 50 * 4
+        // )
 
         ////// Show Pass /////(1800us)
         const showRenderPass = this.noTimingHelper.beginRenderPass(commandEncoder, {
@@ -1107,20 +1107,20 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         showRenderPass.end()
 
         ////// Block Debug Pass —— 分块可视化 ///// 
-        const blockRenderPass = this.noTimingHelper.beginRenderPass(commandEncoder, {
-            colorAttachments: [
-                {
-                    view: this.gpuContext.getCurrentTexture().createView(),
-                    loadOp: 'load',   // 叠加显示
-                    storeOp: 'store'
-                }
-            ]
-        })
+        // const blockRenderPass = this.noTimingHelper.beginRenderPass(commandEncoder, {
+        //     colorAttachments: [
+        //         {
+        //             view: this.gpuContext.getCurrentTexture().createView(),
+        //             loadOp: 'load',   // 叠加显示
+        //             storeOp: 'store'
+        //         }
+        //     ]
+        // })
 
-        blockRenderPass.setPipeline(this.testBlockPipeline)
-        blockRenderPass.setBindGroup(0, this.testBlockRenderGroup)
-        blockRenderPass.draw(3) // 全屏三角形
-        blockRenderPass.end()
+        // blockRenderPass.setPipeline(this.testBlockPipeline)
+        // blockRenderPass.setBindGroup(0, this.testBlockRenderGroup)
+        // blockRenderPass.draw(3) // 全屏三角形
+        // blockRenderPass.end()
 
         ////// Test MS Render Pass —— 显示 marching squares 结果纹理 /////
         // const testMSRenderPass = this.noTimingHelper.beginRenderPass(commandEncoder, {
@@ -1139,54 +1139,54 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         // testMSRenderPass.draw(3)  // 全屏三角形需要 3 个顶点
         // testMSRenderPass.end()
 
-        if (this.showContour) {
+        // if (this.showContour) {
 
-            ////// Test Render //////
-            const testRenderPipeline = this.gpuDevice.createRenderPipeline({
-                label: 'test render pipeline',
-                layout: 'auto',
-                vertex: {
-                    module: this.gpuDevice.createShaderModule({
-                        code: testRenderShader
-                    }),
-                    entryPoint: 'vsMain'
-                },
-                fragment: {
-                    module: this.gpuDevice.createShaderModule({
-                        code: testRenderShader
-                    }),
-                    entryPoint: 'fsMain',
-                    targets: [{ format: navigator.gpu.getPreferredCanvasFormat() }]
-                },
-                primitive: {
-                    topology: 'line-strip',
-                },
-            })
+        //     ////// Test Render //////
+        //     const testRenderPipeline = this.gpuDevice.createRenderPipeline({
+        //         label: 'test render pipeline',
+        //         layout: 'auto',
+        //         vertex: {
+        //             module: this.gpuDevice.createShaderModule({
+        //                 code: testRenderShader
+        //             }),
+        //             entryPoint: 'vsMain'
+        //         },
+        //         fragment: {
+        //             module: this.gpuDevice.createShaderModule({
+        //                 code: testRenderShader
+        //             }),
+        //             entryPoint: 'fsMain',
+        //             targets: [{ format: navigator.gpu.getPreferredCanvasFormat() }]
+        //         },
+        //         primitive: {
+        //             topology: 'line-strip',
+        //         },
+        //     })
 
-            const testRenderBindGroup = this.gpuDevice.createBindGroup({
-                layout: testRenderPipeline.getBindGroupLayout(0),
-                entries: [
-                    { binding: 0, resource: { buffer: this.contourSegmentsBuffer } },
-                    { binding: 1, resource: { buffer: this.contourMetaBuffer } },
-                ]
-            })
+        //     const testRenderBindGroup = this.gpuDevice.createBindGroup({
+        //         layout: testRenderPipeline.getBindGroupLayout(0),
+        //         entries: [
+        //             { binding: 0, resource: { buffer: this.contourSegmentsBuffer } },
+        //             { binding: 1, resource: { buffer: this.contourMetaBuffer } },
+        //         ]
+        //     })
 
-            const testRenderPass = commandEncoder.beginRenderPass({
-                colorAttachments: [
-                    {
-                        view: this.gpuContext.getCurrentTexture().createView(),
-                        loadOp: 'load',
-                        storeOp: 'store'
-                    }
-                ]
-            })
-            testRenderPass.setPipeline(testRenderPipeline!)
-            testRenderPass.setBindGroup(0, testRenderBindGroup)
-            for (let i = 0; i < this.numBlocks; i++) {
-                testRenderPass.draw(500, 1, 0, i)
-            }
-            testRenderPass.end()
-        }
+        //     const testRenderPass = commandEncoder.beginRenderPass({
+        //         colorAttachments: [
+        //             {
+        //                 view: this.gpuContext.getCurrentTexture().createView(),
+        //                 loadOp: 'load',
+        //                 storeOp: 'store'
+        //             }
+        //         ]
+        //     })
+        //     testRenderPass.setPipeline(testRenderPipeline!)
+        //     testRenderPass.setBindGroup(0, testRenderBindGroup)
+        //     for (let i = 0; i < this.numBlocks; i++) {
+        //         testRenderPass.draw(500, 1, 0, i)
+        //     }
+        //     testRenderPass.end()
+        // }
 
         // 清理 buffers
         commandEncoder.clearBuffer(this.mvpBuffer)
@@ -1200,9 +1200,9 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         // 提交所有命令
         this.gpuDevice.queue.submit([commandEncoder.finish()])
 
-        this.timingHelper.getResult().then(gpuTime => {
-            console.log(`GPU time: ${gpuTime / 1000}us`)
-        })
+        // this.timingHelper.getResult().then(gpuTime => {
+        //     console.log(`GPU time: ${gpuTime / 1000}us`)
+        // })
     }
 
     onRemove() {
