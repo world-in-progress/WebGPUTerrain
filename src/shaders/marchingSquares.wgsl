@@ -2,15 +2,26 @@ struct VSOut {
     @builtin(position) position: vec4<f32>,
 };
 
-struct Params {
-    isoLevel: f32,  // 等值阈值
+struct IsoParams {
+    isoLevel: f32,    // 等值阈值
+};
+
+struct BlockParams {
+    blockSize: u32,   // block 尺寸
+    blocksPerRow: u32,
 };
 
 @group(0) @binding(0)
 var srcTex: texture_2d<f32>;            // 输入标量场（尺寸为 (cellsW+1, cellsH+1)）
 
 @group(0) @binding(1)
-var<uniform> params: Params;
+var<uniform> isoParams: IsoParams;
+
+@group(0) @binding(2)
+var<storage, read_write> validBlockIndex: array<u32>;
+
+@group(0) @binding(3)
+var<uniform> blockParams: BlockParams;
 
 @vertex
 fn vsMain(@builtin(vertex_index) vid: u32) -> VSOut {
@@ -26,7 +37,7 @@ fn vsMain(@builtin(vertex_index) vid: u32) -> VSOut {
 }
 
 fn computeCaseAtCell(cellX: i32, cellY: i32) -> u32 {
-    let iso = params.isoLevel;
+    let iso = isoParams.isoLevel;
     let x = cellX;
     let y = cellY;
 
@@ -57,6 +68,17 @@ fn fsMain(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<u32> {
 
     // 注意：某些实现会在边界外也调用 fragment，视口/裁剪应保证范围
     let caseVal: u32 = computeCaseAtCell(cx, cy);
+
+    // 标记 block 有效性：case 值不是 0 或 15
+    if (caseVal != 0u && caseVal != 15u) {
+        let blockX = u32(fragCoord.x) / blockParams.blockSize;
+        let blockY = u32(fragCoord.y) / blockParams.blockSize;
+        let blockIndex = blockY * blockParams.blocksPerRow + blockX;
+        if (blockIndex < arrayLength(&validBlockIndex)) {
+            validBlockIndex[blockIndex] = 1u;
+        }
+    }
+
     return vec4(caseVal, 0u, 0u, 1u);
 }
 

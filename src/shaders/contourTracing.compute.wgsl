@@ -12,6 +12,9 @@ var<storage, read_write> contourMeta: array<array<u32, 50>>; // 用于记录每�
 @group(0) @binding(3)
 var<storage, read_write> visitedBuffer: array<array<u32, BLOCK_SIZE * BLOCK_SIZE>>; // 访问位图：每像素1个u32，仅低4位有效（bit0=下, bit1=右, bit2=上, bit3=左）
 
+@group(0) @binding(4)
+var<storage, read_write> blockIndexBuffer: array<u32>;
+
 // 边编号：0=下，1=右，2=上，3=左
 // 每个 case 至多两对边（两条独立线段），-1 表示无效
 const pairA : array<vec2<i32>, 16> = array<vec2<i32>, 16>(
@@ -100,14 +103,19 @@ fn edgePoint(cellX: i32, cellY: i32, e: i32) -> vec2<f32> {
 }
 
 
-@compute @workgroup_size(128)
+@compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let dims = textureDimensions(caseTex);
-    let startUV = vec2i(gid.xy * BLOCK_SIZE);
+
+    let blockIdx = blockIndexBuffer[gid.x];
+    let blockX = blockIdx % u32(ceil(f32(dims.x) / f32(BLOCK_SIZE)));
+    let blockY = blockIdx / u32(ceil(f32(dims.x) / f32(BLOCK_SIZE)));
+
+    let startUV = vec2i(i32(blockX * BLOCK_SIZE), i32(blockY * BLOCK_SIZE));
     let endUV = vec2i(min(startUV + vec2(i32(BLOCK_SIZE)), vec2i(dims)));
 
-    let gidIndex = gid.y * u32(ceil(f32(dims.x) / f32(BLOCK_SIZE))) + gid.x;
+    let gidIndex = blockY * u32(ceil(f32(dims.x) / f32(BLOCK_SIZE))) + blockX;
     
     let width = i32(endUV.x - startUV.x);   // 常规情况下等于BLOCK_SIZE, 考虑边界情况
     let height = i32(endUV.y - startUV.y);

@@ -15,6 +15,8 @@ import testComputeShader from '../shaders/test.compute.wgsl?raw'
 import testRenderShader from '../shaders/test.render.wgsl?raw'
 import testBlockRenderShader from '../shaders/testBlock.render.wgsl?raw'
 import testMSRenderShader from '../shaders/testMS.render.wgsl?raw'
+import blockFilterShader from '../shaders/blockFilter.compute.wgsl?raw'
+import prepareIndirectShader from '../shaders/prepareIndirect.compute.wgsl?raw'
 
 export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     id: string
@@ -44,6 +46,8 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     private showPipeline: GPURenderPipeline | null = null
     private testMSPipeline: GPURenderPipeline | null = null
     private testBlockPipeline: GPURenderPipeline | null = null
+    private blockFilterPipeline: GPUComputePipeline | null = null
+    private prepareIndirectPipeline: GPUComputePipeline | null = null
 
     // GPU buffer
     private indexBuffer: GPUBuffer | null = null
@@ -59,6 +63,13 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     private contourSegmentsBuffer: GPUBuffer | null = null
     private contourMetaBuffer: GPUBuffer | null = null
     private visitedBuffer: GPUBuffer | null = null
+    private blockIndexBuffer: GPUBuffer | null = null
+    private validBlockIndexBuffer: GPUBuffer | null = null
+    private blockIndexStagingBuffer: GPUBuffer | null = null
+    private blockCountBuffer: GPUBuffer | null = null
+    private blockCountStagingBuffer: GPUBuffer | null = null
+    private workgroupDimensionsBuffer: GPUBuffer | null = null
+    private workgroupDimensionsStagingBuffer: GPUBuffer | null = null
     private contourSegmentsStagingBuffer: GPUBuffer | null = null
     private contourMetaStagingBuffer: GPUBuffer | null = null
 
@@ -70,6 +81,9 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
     private showRenderGroup: GPUBindGroup | null = null
     private testMSRenderGroup: GPUBindGroup | null = null
     private testBlockRenderGroup: GPUBindGroup | null = null
+    private blockFilterComputeGroup: GPUBindGroup | null = null
+    private prepareIndirectComputeGroup: GPUBindGroup | null = null
+
 
     // Render resources
     private indexCount: number = 0
@@ -123,6 +137,28 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             const data2 = copyArrayBuffer2.slice();
             this.contourMetaStagingBuffer!.unmap();
             console.log(new Uint32Array(data2));
+
+            await this.blockIndexStagingBuffer!.mapAsync(
+                GPUMapMode.READ,
+                0, // Offset
+                this.numBlocks * 4 // Length
+            );
+            const copyArrayBuffer3 =
+                this.blockIndexStagingBuffer!.getMappedRange(0, this.numBlocks * 4);
+            const data3 = copyArrayBuffer3.slice();
+            this.blockIndexStagingBuffer!.unmap();
+            console.log(new Uint32Array(data3));
+
+            await this.workgroupDimensionsStagingBuffer!.mapAsync(
+                GPUMapMode.READ,
+                0, // Offset
+                12 // Length
+            );
+            const copyArrayBuffer4 =
+                this.workgroupDimensionsStagingBuffer!.getMappedRange(0, 12);
+            const data4 = copyArrayBuffer4.slice();
+            this.workgroupDimensionsStagingBuffer!.unmap();
+            console.log(new Uint32Array(data4));
         }
         if (e.key === 'v') {
             this.showContour = !this.showContour
@@ -445,17 +481,24 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         });
 
         // Marching squares buffer
-        const MSParamsBuffer = device.createBuffer({
-            label: 'marching squares params buffer',
-            size: 4,
+        this.blockNumPerRow = Math.ceil(this.gpuOverlay.width / this.blockSize)
+        this.blockNumPerCol = Math.ceil(this.gpuOverlay.height / this.blockSize)
+        this.numBlocks = this.blockNumPerRow * this.blockNumPerCol;
+
+        const isoParamsBuffer = device.createBuffer({
+            label: 'marching squares iso params buffer',
+            size: 4, // isoLevel
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+        })
+
+        const blockInfoBuffer = device.createBuffer({
+            label: 'marching squares block info buffer',
+            size: 8, // blockSize(u32) + blocksPerRow(u32)
             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
         })
 
         // Contour tracing buffer
         // TODO: filter the empty blocks?
-        this.blockNumPerRow = Math.ceil(this.gpuOverlay.width / this.blockSize)
-        this.blockNumPerCol = Math.ceil(this.gpuOverlay.height / this.blockSize)
-        this.numBlocks = this.blockNumPerRow * this.blockNumPerCol;
 
         const contourSegmentsBufferSize = this.numBlocks * 500 * 8;
 
@@ -477,6 +520,36 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
         });
 
+        this.blockIndexBuffer = device.createBuffer({
+            label: 'block index buffer',
+            size: this.numBlocks * 4,  // 输出有效 block 索引
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+        });
+
+        this.validBlockIndexBuffer = device.createBuffer({
+            label: 'valid block index buffer',
+            size: this.numBlocks * 4,  // 标记每个 block 是否非空
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        });
+
+        this.blockIndexStagingBuffer = device.createBuffer({
+            label: 'block index staging buffer',
+            size: this.numBlocks * 4,  // 最多 numBlocks 个 block 索引
+            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+        });
+
+        this.blockCountBuffer = device.createBuffer({
+            label: 'block count buffer',
+            size: 4,  // 单个 u32 原子计数器
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+        });
+
+        this.blockCountStagingBuffer = device.createBuffer({
+            label: 'block count staging buffer',
+            size: 4,
+            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+        });
+
         this.contourSegmentsStagingBuffer = device.createBuffer({
             size: contourSegmentsBufferSize,
             usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
@@ -494,7 +567,8 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         device.queue.writeBuffer(this.indexBuffer, 0, indexArray)
         device.queue.writeBuffer(this.lineIndexBuffer, 0, lineIndexArray)
         device.queue.writeBuffer(this.elevationRangeBuffer, 0, elevationRangeArray)
-        device.queue.writeBuffer(MSParamsBuffer, 0, new Float32Array([this.isoValue]))
+        device.queue.writeBuffer(isoParamsBuffer, 0, new Float32Array([this.isoValue]))
+        device.queue.writeBuffer(blockInfoBuffer, 0, new Uint32Array([this.blockSize, this.blockNumPerRow]))
 
         // Prepare other render resources
         this.terrainTexture = device.createTexture({
@@ -560,7 +634,9 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             layout: this.MSPipeline.getBindGroupLayout(0),
             entries: [
                 { binding: 0, resource: this.terrainTexture.createView() },
-                { binding: 1, resource: { buffer: MSParamsBuffer } },
+                { binding: 1, resource: { buffer: isoParamsBuffer } },
+                { binding: 2, resource: { buffer: this.validBlockIndexBuffer } },
+                { binding: 3, resource: { buffer: blockInfoBuffer } },
             ]
         })
 
@@ -587,6 +663,12 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
                     binding: 3,
                     resource: {
                         buffer: this.visitedBuffer,
+                    }
+                },
+                {
+                    binding: 4,
+                    resource: {
+                        buffer: this.blockIndexBuffer,
                     }
                 }
             ]
@@ -660,6 +742,91 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             }
         });
 
+        // Block filter pipeline - 从 block mask 读取，无需循环
+        this.blockFilterPipeline = await device.createComputePipelineAsync({
+            label: 'block filter pipeline',
+            layout: 'auto',
+            compute: {
+                module: device.createShaderModule({
+                    code: blockFilterShader,
+                }),
+                entryPoint: "main"
+            }
+        });
+
+        this.blockFilterComputeGroup = device.createBindGroup({
+            layout: this.blockFilterPipeline.getBindGroupLayout(0),
+            entries: [
+                {
+                    binding: 0,
+                    resource: {
+                        buffer: this.validBlockIndexBuffer!, // flags 输入
+                    }
+                },
+                {
+                    binding: 1,
+                    resource: {
+                        buffer: this.blockIndexBuffer!, // 输出有效 block 索引
+                    }
+                },
+                {
+                    binding: 2,
+                    resource: {
+                        buffer: this.blockCountBuffer,
+                    }
+                },
+                {
+                    binding: 3,
+                    resource: {
+                        buffer: blockInfoBuffer,
+                    }
+                }
+            ]
+        });
+
+        // Prepare indirect pipeline - 将 blockCount 复制到 workgroupDimensions
+        this.prepareIndirectPipeline = await device.createComputePipelineAsync({
+            label: 'prepare indirect pipeline',
+            layout: 'auto',
+            compute: {
+                module: device.createShaderModule({
+                    code: prepareIndirectShader,
+                }),
+                entryPoint: "main"
+            }
+        });
+
+        // 创建 workgroupDimensions buffer（用于间接 dispatch）
+        this.workgroupDimensionsBuffer = device.createBuffer({
+            label: 'workgroup dimensions buffer',
+            size: 12,  // 3 * u32 = [x, y, z]
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC,
+        });
+
+        this.workgroupDimensionsStagingBuffer = device.createBuffer({
+            label: 'workgroup dimensions staging buffer',
+            size: 12,  // 3 * u32 = [x, y, z]
+            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+        });
+
+        this.prepareIndirectComputeGroup = device.createBindGroup({
+            layout: this.prepareIndirectPipeline.getBindGroupLayout(0),
+            entries: [
+                {
+                    binding: 0,
+                    resource: {
+                        buffer: this.blockCountBuffer,
+                    }
+                },
+                {
+                    binding: 1,
+                    resource: {
+                        buffer: this.workgroupDimensionsBuffer,
+                    }
+                }
+            ]
+        });
+
 
 
 
@@ -689,7 +856,11 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             || !this.contourSegmentsBuffer || !this.contourMetaBuffer
             || !this.timingHelper || !this.noTimingHelper
             || !this.testMSPipeline || !this.testMSRenderGroup
-            || !this.testBlockPipeline || !this.testBlockRenderGroup || !this.blockParamsBuffer) {
+            || !this.testBlockPipeline || !this.testBlockRenderGroup || !this.blockParamsBuffer
+            || !this.blockFilterPipeline || !this.blockFilterComputeGroup
+            || !this.prepareIndirectPipeline || !this.prepareIndirectComputeGroup
+            || !this.blockIndexBuffer || !this.validBlockIndexBuffer
+            || !this.blockCountBuffer || !this.workgroupDimensionsBuffer) {
             return
         }
 
@@ -768,6 +939,10 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         this.gpuDevice.queue.writeBuffer(this.scaleBuffer, 0, scaleArray)
         this.gpuDevice.queue.writeBuffer(this.textureIndexBuffer, 0, textureIndexArray)
         this.gpuDevice.queue.writeBuffer(this.neighborDataBuffer, 0, neighborDataArray)
+
+        // 清空 block 索引标记缓冲，供 marching squares 标记有效 block
+        commandEncoder.clearBuffer(this.blockIndexBuffer)
+        commandEncoder.clearBuffer(this.validBlockIndexBuffer!)
 
         // Bind tile render group
         const tileRenderGroup = this.gpuDevice.createBindGroup({
@@ -851,30 +1026,68 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         MSRenderPass.end()
 
         ////
-        // Compute pass —— Block-wise contour tracing pass(7000us)
+        // Compute pass 1 —— Block filter: 提取包含等高线的 block(70us)
+        ////
+        // 初始化计数器为 0，清空索引 buffer
+        this.gpuDevice.queue.writeBuffer(this.blockCountBuffer, 0, new Uint32Array([0]))
+        commandEncoder.clearBuffer(this.blockIndexBuffer)
+
+        const blockFilterPass = this.noTimingHelper.beginComputePass(commandEncoder)
+        blockFilterPass.setPipeline(this.blockFilterPipeline)
+        blockFilterPass.setBindGroup(0, this.blockFilterComputeGroup)
+        blockFilterPass.dispatchWorkgroups(this.blockNumPerRow, this.blockNumPerCol, 1)
+        blockFilterPass.end()
+
+        commandEncoder.copyBufferToBuffer(
+            this.blockIndexBuffer,
+            0,
+            this.blockIndexStagingBuffer!,
+            0,
+            this.numBlocks * 4
+        )
+
+        ////
+        // Compute pass 2 —— Prepare indirect: 将 blockCount 复制到 workgroupDimensions(8us)
+        ////
+        const prepareIndirectPass = this.noTimingHelper.beginComputePass(commandEncoder)
+        prepareIndirectPass.setPipeline(this.prepareIndirectPipeline)
+        prepareIndirectPass.setBindGroup(0, this.prepareIndirectComputeGroup)
+        prepareIndirectPass.dispatchWorkgroups(1, 1, 1)
+        prepareIndirectPass.end()
+
+        commandEncoder.copyBufferToBuffer(
+            this.workgroupDimensionsBuffer,
+            0,
+            this.workgroupDimensionsStagingBuffer!,
+            0,
+            12
+        )
+
+        ////
+        // Compute pass 3 —— Block-wise contour tracing pass(7000us 压缩到 1200us)
         ////
         const CTComputePass = this.timingHelper.beginComputePass(commandEncoder)
-        CTComputePass.setPipeline(this.CTPipeline);
-        CTComputePass.setBindGroup(0, this.CTComputeGroup);
-        CTComputePass.dispatchWorkgroups(this.blockNumPerRow, this.blockNumPerCol, 1);
-        CTComputePass.end();
+        CTComputePass.setPipeline(this.CTPipeline)
+        CTComputePass.setBindGroup(0, this.CTComputeGroup)
+        CTComputePass.dispatchWorkgroupsIndirect(this.workgroupDimensionsBuffer, 0)
+        CTComputePass.end()
 
+        // 复制结果到 staging buffers
         commandEncoder.copyBufferToBuffer(
-            this.contourSegmentsBuffer, //从哪里复制
-            0, // Source offset 开始位置
-            this.contourSegmentsStagingBuffer!, //复制到哪里
-            0, // Destination offset //开始位置
+            this.contourSegmentsBuffer,
+            0,
+            this.contourSegmentsStagingBuffer!,
+            0,
             this.numBlocks * 500 * 8
-        );
+        )
 
         commandEncoder.copyBufferToBuffer(
-            this.contourMetaBuffer, //从哪里复制
-            0, // Source offset 开始位置
-            this.contourMetaStagingBuffer!, //复制到哪里
-            0, // Destination offset //开始位置
+            this.contourMetaBuffer,
+            0,
+            this.contourMetaStagingBuffer!,
+            0,
             this.numBlocks * 50 * 4
-        );
-
+        )
 
         ////// Show Pass /////(1800us)
         const showRenderPass = this.noTimingHelper.beginRenderPass(commandEncoder, {
@@ -909,7 +1122,6 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         blockRenderPass.draw(3) // 全屏三角形
         blockRenderPass.end()
 
-
         ////// Test MS Render Pass —— 显示 marching squares 结果纹理 /////
         // const testMSRenderPass = this.noTimingHelper.beginRenderPass(commandEncoder, {
         //     colorAttachments: [
@@ -926,7 +1138,6 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         // testMSRenderPass.setBindGroup(0, this.testMSRenderGroup)
         // testMSRenderPass.draw(3)  // 全屏三角形需要 3 个顶点
         // testMSRenderPass.end()
-
 
         if (this.showContour) {
 
@@ -977,7 +1188,7 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
             testRenderPass.end()
         }
 
-
+        // 清理 buffers
         commandEncoder.clearBuffer(this.mvpBuffer)
         commandEncoder.clearBuffer(this.topLeftBuffer)
         commandEncoder.clearBuffer(this.scaleBuffer)
@@ -986,11 +1197,12 @@ export class TileDrivenLayer implements mapboxgl.CustomLayerInterface {
         commandEncoder.clearBuffer(this.contourSegmentsBuffer)
         commandEncoder.clearBuffer(this.contourSegmentsStagingBuffer!)
 
+        // 提交所有命令
         this.gpuDevice.queue.submit([commandEncoder.finish()])
 
         this.timingHelper.getResult().then(gpuTime => {
             console.log(`GPU time: ${gpuTime / 1000}us`)
-        });
+        })
     }
 
     onRemove() {
