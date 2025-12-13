@@ -1,11 +1,11 @@
 @group(0) @binding(0)
-var<storage, read> validBlockIndex: array<u32>;  // 一维：length = blocksPerRow * blocksPerCol
+var<storage, read> blockFlag: array<u32>;  // 一维：length = blocksPerRow * blocksPerCol
 
 @group(0) @binding(1)
 var<storage, read_write> blockIndexBuffer: array<u32>;  // 输出：有效的 block 索引
 
 @group(0) @binding(2)
-var<storage, read_write> blockCount: atomic<u32>;  // 原子计数器：有效 block 数量
+var<storage, read_write> validBlockCount: atomic<u32>;  // 原子计数器：有效 block 数量
 
 struct BlockParams {
     blockSize: u32,
@@ -26,13 +26,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let blockIndex = blockY * blocksPerRow + blockX;
-    if (blockIndex >= arrayLength(&validBlockIndex)) {
+    if (blockIndex >= arrayLength(&blockFlag)) {
         return;
     }
 
-    let flag: u32 = validBlockIndex[blockIndex];
+    let flag: u32 = blockFlag[blockIndex];
     if (flag == 1u) {
-        let outIdx = atomicAdd(&blockCount, 1u);
+        let outIdx = atomicAdd(&validBlockCount, 1u);
         if (outIdx < arrayLength(&blockIndexBuffer)) {
             blockIndexBuffer[outIdx] = blockIndex;
         }

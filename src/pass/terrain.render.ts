@@ -7,7 +7,12 @@ import { mat4 } from 'gl-matrix'
 import { computeTileNeighbors, computeSamplingIndices } from '../core/tile_topology'
 import { TimingHelper, NoTimingHelper } from '../util/timingHelper'
 
-export class TerrainRenderer {
+type terrainInput = {
+    tileSource: TileSource,
+    tileManager: TileManager
+}
+
+export default class TerrainRenderer {
 
     private device: GPUDevice
 
@@ -38,17 +43,17 @@ export class TerrainRenderer {
     private noTimingHelper!: NoTimingHelper
 
 
-    private constructor(device: GPUDevice, renderTexture: GPUTexture, depthTexture: GPUTexture, tileSource: TileSource, tileManager: TileManager) {
+    private constructor(device: GPUDevice, renderTexture: GPUTexture, depthTexture: GPUTexture, input: terrainInput) {
         this.device = device
-        this.tileSource = tileSource
-        this.tileManager = tileManager
+        this.tileSource = input.tileSource
+        this.tileManager = input.tileManager
         this.renderTexture = renderTexture
         this.depthTexture = depthTexture
     }
 
-    static create(device: GPUDevice, renderTexture: GPUTexture, depthTexture: GPUTexture, tileSource: TileSource, tileManager: TileManager) {
+    static create(device: GPUDevice, renderTexture: GPUTexture, depthTexture: GPUTexture, input: terrainInput) {
 
-        const t = new TerrainRenderer(device, renderTexture, depthTexture, tileSource, tileManager)
+        const t = new TerrainRenderer(device, renderTexture, depthTexture, input)
 
         t.terrainPipeline = device.createRenderPipeline({
             label: 'terrain mesh pipeline',
@@ -297,10 +302,6 @@ export class TerrainRenderer {
             ],
         });
 
-        ////
-        // Render pass 1 —— Terrain pass(2000us)
-        ////
-
         const commandEncoder = this.device.createCommandEncoder()
 
         // Draw triangle mesh
@@ -346,4 +347,5 @@ export class TerrainRenderer {
         
         return true
     }
+    
 }

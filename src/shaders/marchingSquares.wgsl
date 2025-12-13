@@ -18,10 +18,12 @@ var srcTex: texture_2d<f32>;            // 输入标量场（尺寸为 (cellsW+1
 var<uniform> isoParams: IsoParams;
 
 @group(0) @binding(2)
-var<storage, read_write> validBlockIndex: array<u32>;
+var<uniform> blockParams: BlockParams;
 
 @group(0) @binding(3)
-var<uniform> blockParams: BlockParams;
+var<storage, read_write> blockFlag: array<u32>;
+
+
 
 @vertex
 fn vsMain(@builtin(vertex_index) vid: u32) -> VSOut {
@@ -74,8 +76,8 @@ fn fsMain(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<u32> {
         let blockX = u32(fragCoord.x) / blockParams.blockSize;
         let blockY = u32(fragCoord.y) / blockParams.blockSize;
         let blockIndex = blockY * blockParams.blocksPerRow + blockX;
-        if (blockIndex < arrayLength(&validBlockIndex)) {
-            validBlockIndex[blockIndex] = 1u;
+        if (blockIndex < arrayLength(&blockFlag)) {
+            blockFlag[blockIndex] = 1u;
         }
     }
 
